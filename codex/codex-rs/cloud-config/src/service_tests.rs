@@ -1325,12 +1325,14 @@ async fn get_latest_retries_after_initial_error_and_recovers_with_success() {
 
 struct TimeoutThenSuccessBundleClient {
     calls: AtomicUsize,
+    first_request_started: Arc<tokio::sync::Notify>,
     bundle: CloudConfigBundle,
 }
 
 impl BundleClient for TimeoutThenSuccessBundleClient {
     async fn get_bundle(&self, _auth: &CodexAuth) -> Result<CloudConfigBundle, BundleRequestError> {
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.first_request_started.notify_one();
             pending::<()>().await;
         }
         Ok(self.bundle.clone())
@@ -1340,8 +1342,10 @@ impl BundleClient for TimeoutThenSuccessBundleClient {
 #[tokio::test(start_paused = true)]
 async fn get_latest_retries_after_timeout_and_recovers() {
     let codex_home = tempdir().expect("tempdir");
+    let first_request_started = Arc::new(tokio::sync::Notify::new());
     let client = Arc::new(TimeoutThenSuccessBundleClient {
         calls: AtomicUsize::new(0),
+        first_request_started: Arc::clone(&first_request_started),
         bundle: test_bundle(),
     });
     let service = Arc::new(CloudConfigBundleService::new(
@@ -1353,9 +1357,8 @@ async fn get_latest_retries_after_timeout_and_recovers() {
 
     let first_service = Arc::clone(&service);
     let first = tokio::spawn(async move { first_service.get_latest().await });
-    tokio::task::yield_now().await;
+    first_request_started.notified().await;
     tokio::time::advance(CLOUD_CONFIG_BUNDLE_TIMEOUT + Duration::from_secs(1)).await;
-    tokio::task::yield_now().await;
     let first_err = first
         .await
         .expect("first task")
@@ -1366,7 +1369,7 @@ async fn get_latest_retries_after_timeout_and_recovers() {
     assert_eq!(client.calls.load(Ordering::SeqCst), 2);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn ineligible_expired_cached_auth_skips_proactive_refresh() {
     let codex_home = tempdir().expect("tempdir");
     write_auth_json(

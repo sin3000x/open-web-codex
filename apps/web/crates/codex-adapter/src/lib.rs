@@ -1,6 +1,8 @@
 pub mod fake;
 pub mod real;
 
+pub use open_web_codex_profile_host::ProfileHostError;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -26,8 +26,8 @@ impl RunOrchestrator {
                 workspace_id = %lease.workspace_id,
                 profile_id = %lease.profile_id,
                 failure_code = code,
-                failure_class,
-                rpc_code,
+                failure_class = ?failure_class,
+                rpc_code = ?rpc_code,
                 cause = %detail,
                 "Run provisioning failed"
             );
@@ -362,8 +362,9 @@ fn bounded_failure_detail(error: &RunOrchestratorError) -> String {
 mod tests {
     use super::{bounded_failure_detail, failure_code, MAX_FAILURE_DETAIL_CHARS};
     use crate::RunOrchestratorError;
-    use open_web_codex_adapter::{AdapterError, APP_SERVER_OVERLOADED_ERROR_CODE};
-    use open_web_codex_profile_host::ProfileHostError;
+    use open_web_codex_adapter::{
+        AdapterError, ProfileHostError, APP_SERVER_OVERLOADED_ERROR_CODE,
+    };
 
     #[test]
     fn maps_adapter_failure_classes_to_typed_run_failure_codes() {
