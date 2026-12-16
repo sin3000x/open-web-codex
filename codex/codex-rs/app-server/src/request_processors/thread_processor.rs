@@ -1266,7 +1266,7 @@ impl ThreadRequestProcessor {
         let mut config = config_manager
             .load_with_overrides(config_overrides.clone(), typesafe_overrides.clone())
             .await
-            .map_err(|err| config_load_error(&err))?;
+            .map_err(|err| config_load_error_for("thread/start", &err))?;
         // Project-local config can launch host processes, so only the effective
         // permissions after managed constraints can imply project trust.
         let effective_permission_profile = config.permissions.effective_permission_profile();
@@ -1330,7 +1330,7 @@ impl ThreadRequestProcessor {
                     /*fallback_cwd*/ None,
                 )
                 .await
-                .map_err(|err| config_load_error(&err))?;
+                .map_err(|err| config_load_error_for("thread/start", &err))?;
         }
 
         if let Ok(Some(err)) =
@@ -3651,7 +3651,7 @@ impl ThreadRequestProcessor {
         {
             Ok(config) => config,
             Err(err) => {
-                let error = config_load_error(&err);
+                let error = config_load_error_for("thread/resume", &err);
                 self.outgoing.send_error(request_id, error).await;
                 return Ok(());
             }
@@ -4717,7 +4717,7 @@ impl ThreadRequestProcessor {
             .config_manager
             .load_for_cwd(request_overrides, typesafe_overrides, history_cwd)
             .await
-            .map_err(|err| config_load_error(&err))?;
+            .map_err(|err| config_load_error_for("thread/fork", &err))?;
         let goals_enabled = config.features.enabled(Feature::Goals);
 
         let fallback_model_provider = config.model_provider_id.clone();

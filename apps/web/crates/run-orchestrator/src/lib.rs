@@ -59,6 +59,7 @@ pub struct RunRecord {
     pub task_id: Uuid,
     pub status: String,
     pub failure_code: Option<String>,
+    pub failure_detail: Option<String>,
     pub codex_thread_id: Option<String>,
     pub active_turn_id: Option<String>,
     pub workspace_id: Uuid,
@@ -187,7 +188,7 @@ impl RunOrchestrator {
                         tracing::warn!(%error, "Runner lease recovery failed");
                     }
                     if let Err(error) = self.run_once().await {
-                        tracing::warn!(%error, "Runner execution failed");
+                        tracing::error!(%error, "Runner execution failed");
                     }
                     if let Err(error) = self.run_cleanup_once().await {
                         tracing::warn!(%error, "Runner cleanup failed");

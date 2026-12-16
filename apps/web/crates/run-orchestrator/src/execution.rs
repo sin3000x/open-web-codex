@@ -1,9 +1,11 @@
 use chrono::Utc;
-use open_web_codex_adapter::AuthorizedWorkspace;
+use open_web_codex_adapter::{AdapterError, AuthorizedWorkspace, RuntimeFailureClass};
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{RunLease, RunOrchestrator, RunOrchestratorError};
+
+const MAX_FAILURE_DETAIL_CHARS: usize = 1024;
 
 impl RunOrchestrator {
     pub async fn run_once(&self) -> Result<bool, RunOrchestratorError> {
@@ -11,7 +13,25 @@ impl RunOrchestrator {
             return Ok(false);
         };
         if let Err(error) = self.execute_lease(&lease).await {
-            self.fail_lease(&lease, failure_code(&error)).await?;
+            let code = failure_code(&error);
+            let detail = bounded_failure_detail(&error);
+            let (failure_class, rpc_code) = match &error {
+                RunOrchestratorError::Adapter(adapter_err) => {
+                    (Some(adapter_err.class().as_str()), adapter_err.rpc_code())
+                }
+                _ => (None, None),
+            };
+            tracing::error!(
+                run_id = %lease.run_id,
+                workspace_id = %lease.workspace_id,
+                profile_id = %lease.profile_id,
+                failure_code = code,
+                failure_class,
+                rpc_code,
+                cause = %detail,
+                "Run provisioning failed"
+            );
+            self.fail_lease(&lease, code, &detail).await?;
             return Err(error);
         }
         Ok(true)
@@ -165,15 +185,18 @@ impl RunOrchestrator {
         &self,
         lease: &RunLease,
         code: &'static str,
+        detail: &str,
     ) -> Result<(), RunOrchestratorError> {
         let mut transaction = self.db.begin().await?;
         sqlx::query(
-            "UPDATE runs SET status = 'failed', failure_code = $1, lease_owner = NULL, \
-                             lease_token = NULL, lease_expires_at = NULL, updated_at = now() \
-             WHERE id = $2 AND lease_owner = $3 AND lease_token = $4 \
+            "UPDATE runs SET status = 'failed', failure_code = $1, failure_detail = $2, \
+                             lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL, \
+                             updated_at = now() \
+             WHERE id = $3 AND lease_owner = $4 AND lease_token = $5 \
                AND status IN ('provisioning', 'cancelling')",
         )
         .bind(code)
+        .bind(detail)
         .bind(lease.run_id)
         .bind(&self.worker_id)
         .bind(&lease.token)
@@ -298,6 +321,101 @@ fn failure_code(error: &RunOrchestratorError) -> &'static str {
         RunOrchestratorError::LeaseLost => "lease_lost",
         RunOrchestratorError::Database(_) => "database_error",
         RunOrchestratorError::Git(_) => "git_workspace_error",
-        RunOrchestratorError::Adapter(_) => "codex_unavailable",
+        RunOrchestratorError::Adapter(adapter_err) => adapter_failure_code(adapter_err),
+    }
+}
+
+fn adapter_failure_code(error: &AdapterError) -> &'static str {
+    match error.class() {
+        RuntimeFailureClass::Rejected | RuntimeFailureClass::ContractViolation => "codex_rejected",
+        RuntimeFailureClass::Unavailable => "codex_unavailable",
+        RuntimeFailureClass::Unsupported => "codex_unsupported",
+        RuntimeFailureClass::Platform => "codex_platform_error",
+    }
+}
+
+fn bounded_failure_detail(error: &RunOrchestratorError) -> String {
+    let raw = match error {
+        RunOrchestratorError::Adapter(adapter_err) => {
+            let class = adapter_err.class().as_str();
+            match adapter_err.rpc_code() {
+                Some(code) => format!("[{class}; rpc_code={code}] {adapter_err}"),
+                None => format!("[{class}] {adapter_err}"),
+            }
+        }
+        other => other.to_string(),
+    };
+    match raw.char_indices().nth(MAX_FAILURE_DETAIL_CHARS) {
+        Some((end, _)) => {
+            let prefix_end = raw
+                .char_indices()
+                .nth(MAX_FAILURE_DETAIL_CHARS - 1)
+                .map(|(idx, _)| idx)
+                .unwrap_or(end);
+            format!("{}…", &raw[..prefix_end])
+        }
+        None => raw,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bounded_failure_detail, failure_code, MAX_FAILURE_DETAIL_CHARS};
+    use crate::RunOrchestratorError;
+    use open_web_codex_adapter::{AdapterError, APP_SERVER_OVERLOADED_ERROR_CODE};
+    use open_web_codex_profile_host::ProfileHostError;
+
+    #[test]
+    fn maps_adapter_failure_classes_to_typed_run_failure_codes() {
+        let rejected = RunOrchestratorError::Adapter(
+            ProfileHostError::Rpc {
+                method: "thread/start".into(),
+                code: Some(-32600),
+                message: "failed to load configuration: cloudConfigBundle".into(),
+            }
+            .into(),
+        );
+        assert_eq!(failure_code(&rejected), "codex_rejected");
+
+        let contract = RunOrchestratorError::Adapter(AdapterError::Rpc("bad payload".into()));
+        assert_eq!(failure_code(&contract), "codex_rejected");
+
+        let overloaded = RunOrchestratorError::Adapter(
+            ProfileHostError::Rpc {
+                method: "thread/start".into(),
+                code: Some(APP_SERVER_OVERLOADED_ERROR_CODE),
+                message: "overloaded".into(),
+            }
+            .into(),
+        );
+        assert_eq!(failure_code(&overloaded), "codex_unavailable");
+
+        let unreachable =
+            RunOrchestratorError::Adapter(AdapterError::Unreachable("transport closed".into()));
+        assert_eq!(failure_code(&unreachable), "codex_unavailable");
+
+        let unsupported = RunOrchestratorError::Adapter(AdapterError::CapabilityUnavailable(
+            "thread/start".into(),
+        ));
+        assert_eq!(failure_code(&unsupported), "codex_unsupported");
+
+        let platform = RunOrchestratorError::Adapter(AdapterError::Internal("bad config".into()));
+        assert_eq!(failure_code(&platform), "codex_platform_error");
+    }
+
+    #[test]
+    fn bounds_failure_detail_to_database_limit() {
+        let err = RunOrchestratorError::Adapter(
+            ProfileHostError::Rpc {
+                method: "thread/start".into(),
+                code: Some(-32600),
+                message: "x".repeat(4096),
+            }
+            .into(),
+        );
+        let detail = bounded_failure_detail(&err);
+        assert!(detail.chars().count() <= MAX_FAILURE_DETAIL_CHARS);
+        assert!(detail.contains("[rejected; rpc_code=-32600]"));
+        assert!(detail.ends_with('…'));
     }
 }

@@ -27,7 +27,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::Mutex;
-use tokio::sync::OnceCell;
 use tokio::time::sleep;
 use tokio::time::timeout;
 
@@ -79,7 +78,7 @@ pub(crate) struct CloudConfigBundleService<C> {
     cache: CloudConfigBundleCache,
     codex_home: AbsolutePathBuf,
     timeout: Duration,
-    latest_bundle: OnceCell<Mutex<Result<Option<CloudConfigBundle>, CloudConfigBundleLoadError>>>,
+    latest_bundle: Mutex<Option<Option<CloudConfigBundle>>>,
 }
 
 impl<C> CloudConfigBundleService<C>
@@ -99,19 +98,20 @@ where
             cache: CloudConfigBundleCache::new(codex_home.clone()),
             codex_home,
             timeout,
-            latest_bundle: OnceCell::new(),
+            latest_bundle: Mutex::new(None),
         }
     }
 
     pub(crate) async fn get_latest(
         &self,
     ) -> Result<Option<CloudConfigBundle>, CloudConfigBundleLoadError> {
-        self.latest_bundle
-            .get_or_init(|| async { Mutex::new(self.load_startup_bundle_with_timeout().await) })
-            .await
-            .lock()
-            .await
-            .clone()
+        let mut latest_bundle = self.latest_bundle.lock().await;
+        if let Some(bundle) = latest_bundle.as_ref() {
+            return Ok(bundle.clone());
+        }
+        let bundle = self.load_startup_bundle_with_timeout().await?;
+        *latest_bundle = Some(bundle.clone());
+        Ok(bundle)
     }
 
     pub(crate) async fn load_startup_bundle_with_timeout(
@@ -144,6 +144,12 @@ where
         let result = match load_result {
             Ok(result) => result,
             Err(err) => {
+                tracing::error!(
+                    error_code = ?err.code(),
+                    status_code = ?err.status_code(),
+                    error = %err,
+                    "Cloud config bundle load failed"
+                );
                 emit_load_metric("startup", "error", /*bundle*/ None);
                 return Err(err);
             }
@@ -171,15 +177,23 @@ where
         Ok(result)
     }
 
+    async fn resolve_eligible_auth(&self) -> Option<CodexAuth> {
+        if !self.auth_manager.has_external_auth() {
+            let cached_auth = self.auth_manager.auth_cached()?;
+            if !cloud_config_eligible_auth(&cached_auth) {
+                return None;
+            }
+        }
+        let auth = self.auth_manager.auth().await?;
+        cloud_config_eligible_auth(&auth).then_some(auth)
+    }
+
     async fn load_startup_bundle(
         &self,
     ) -> Result<Option<CloudConfigBundle>, CloudConfigBundleLoadError> {
-        let Some(auth) = self.auth_manager.auth().await else {
+        let Some(auth) = self.resolve_eligible_auth().await else {
             return Ok(None);
         };
-        if !cloud_config_eligible_auth(&auth) {
-            return Ok(None);
-        }
 
         // Startup prefers a valid, identity-matched cache entry. The backend is
         // only consulted on cache miss or invalid cache contents.
@@ -474,12 +488,10 @@ where
     }
 
     async fn refresh_cache_once(&self) -> bool {
-        let Some(auth) = self.auth_manager.auth().await else {
+        let Some(auth) = self.resolve_eligible_auth().await else {
+            *self.latest_bundle.lock().await = Some(None);
             return false;
         };
-        if !cloud_config_eligible_auth(&auth) {
-            return false;
-        }
 
         match self
             .fetch_remote_bundle_and_update_cache_with_retries(auth, "refresh")
@@ -487,9 +499,7 @@ where
         {
             Ok(bundle) => {
                 emit_load_metric("refresh", "success", bundle.as_ref());
-                if let Some(latest_bundle) = self.latest_bundle.get() {
-                    *latest_bundle.lock().await = Ok(bundle);
-                }
+                *self.latest_bundle.lock().await = Some(bundle);
             }
             Err(err) => {
                 tracing::error!(
@@ -498,12 +508,6 @@ where
                     "Failed to refresh cloud config bundle cache from remote"
                 );
                 emit_load_metric("refresh", "error", /*bundle*/ None);
-                if let Some(latest_bundle) = self.latest_bundle.get() {
-                    let mut latest_bundle = latest_bundle.lock().await;
-                    if latest_bundle.is_err() {
-                        *latest_bundle = Err(err);
-                    }
-                }
             }
         }
         true

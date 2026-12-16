@@ -20,6 +20,7 @@ impl RunOrchestrator {
                  UPDATE runs
                     SET status = 'recovery_pending',
                         failure_code = 'runtime_restarted',
+                        failure_detail = NULL,
                         active_turn_id = NULL,
                         lease_owner = NULL,
                         lease_token = NULL,
@@ -69,9 +70,9 @@ impl RunOrchestrator {
         }
 
         let row = sqlx::query(
-            "SELECT run.id, run.task_id, run.status, run.failure_code, run.codex_thread_id, \
-                    run.active_turn_id, run.workspace_id, run.attempt, run.created_at, \
-                    run.updated_at, run.fork_thread_id, run.fork_source_run_id \
+            "SELECT run.id, run.task_id, run.status, run.failure_code, run.failure_detail, \
+                    run.codex_thread_id, run.active_turn_id, run.workspace_id, run.attempt, \
+                    run.created_at, run.updated_at, run.fork_thread_id, run.fork_source_run_id \
              FROM runs run \
              WHERE run.organization_id = $1 AND run.requested_by = $2 \
                AND run.idempotency_key = $3",
@@ -185,8 +186,8 @@ impl RunOrchestrator {
              ON CONFLICT (organization_id, requested_by, idempotency_key) \
                WHERE requested_by IS NOT NULL AND idempotency_key IS NOT NULL \
              DO NOTHING \
-             RETURNING id, task_id, status, failure_code, codex_thread_id, active_turn_id, workspace_id, \
-                       attempt, created_at, updated_at",
+             RETURNING id, task_id, status, failure_code, failure_detail, codex_thread_id, \
+                       active_turn_id, workspace_id, attempt, created_at, updated_at",
         )
         .bind(request.organization_id)
         .bind(request.task_id)
@@ -203,8 +204,9 @@ impl RunOrchestrator {
             Ok(Some(row)) => row,
             Ok(None) => {
                 let existing = sqlx::query(
-                    "SELECT id, task_id, status, failure_code, codex_thread_id, active_turn_id, workspace_id, \
-                            attempt, created_at, updated_at, fork_thread_id, fork_source_run_id \
+                    "SELECT id, task_id, status, failure_code, failure_detail, codex_thread_id, \
+                            active_turn_id, workspace_id, attempt, created_at, updated_at, \
+                            fork_thread_id, fork_source_run_id \
                      FROM runs WHERE organization_id = $1 AND requested_by = $2 \
                        AND idempotency_key = $3",
                 )
@@ -268,8 +270,8 @@ impl RunOrchestrator {
         }
         sqlx::query(
             "UPDATE runs SET status = 'cancelled', active_turn_id = NULL, failure_code = NULL, \
-                             lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL, \
-                             updated_at = now() WHERE id = $1",
+                             failure_detail = NULL, lease_owner = NULL, lease_token = NULL, \
+                             lease_expires_at = NULL, updated_at = now() WHERE id = $1",
         )
         .bind(request.run_id)
         .execute(&mut *transaction)
@@ -319,8 +321,9 @@ impl RunOrchestrator {
         run_id: Uuid,
     ) -> Result<RunRecord, RunOrchestratorError> {
         let row = sqlx::query(
-            "SELECT run.id, run.task_id, run.status, run.failure_code, run.codex_thread_id, \
-                    run.active_turn_id, run.workspace_id, run.attempt, run.created_at, run.updated_at \
+            "SELECT run.id, run.task_id, run.status, run.failure_code, run.failure_detail, \
+                    run.codex_thread_id, run.active_turn_id, run.workspace_id, run.attempt, \
+                    run.created_at, run.updated_at \
              FROM runs run JOIN tasks task ON task.id = run.task_id \
                AND task.organization_id = run.organization_id \
                AND task.workspace_id = run.workspace_id \
@@ -387,8 +390,8 @@ impl RunOrchestrator {
         let expires_at = Utc::now() + chrono_ttl(self.lease_ttl)?;
         let task_id: Uuid = sqlx::query_scalar(
             "UPDATE runs SET status = 'running', active_turn_id = NULL, failure_code = NULL, \
-                             lease_owner = $1, lease_token = $2, lease_expires_at = $3, \
-                             heartbeat_at = now(), updated_at = now() \
+                             failure_detail = NULL, lease_owner = $1, lease_token = $2, \
+                             lease_expires_at = $3, heartbeat_at = now(), updated_at = now() \
              WHERE id = $4 AND status = 'recovery_pending' RETURNING task_id",
         )
         .bind(&self.worker_id)
@@ -444,7 +447,7 @@ impl RunOrchestrator {
         sqlx::query(
             "UPDATE runs SET status = 'provisioning', lease_owner = $1, lease_token = $2, \
                              lease_expires_at = $3, heartbeat_at = now(), attempt = attempt + 1, \
-                             failure_code = NULL, updated_at = now() \
+                             failure_code = NULL, failure_detail = NULL, updated_at = now() \
              WHERE id = $4",
         )
         .bind(&self.worker_id)
@@ -522,6 +525,7 @@ pub(crate) fn run_record(row: &sqlx::postgres::PgRow) -> RunRecord {
         task_id: row.get("task_id"),
         status: row.get("status"),
         failure_code: row.get("failure_code"),
+        failure_detail: row.get("failure_detail"),
         codex_thread_id: row.get("codex_thread_id"),
         active_turn_id: row.get("active_turn_id"),
         workspace_id: row.get("workspace_id"),

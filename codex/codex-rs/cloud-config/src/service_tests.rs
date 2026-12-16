@@ -1280,16 +1280,16 @@ async fn refresh_can_clear_preserve_and_restore_the_latest_bundle() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn refresh_replaces_initial_errors_and_recovers_with_success() {
+async fn get_latest_retries_after_initial_error_and_recovers_with_success() {
     let codex_home = tempdir().expect("tempdir");
     let initial_error = BundleRequestError::Retryable(RetryableFailureKind::Request {
         status_code: Some(500),
     });
-    let refresh_error = BundleRequestError::Retryable(RetryableFailureKind::Request {
+    let retry_error = BundleRequestError::Retryable(RetryableFailureKind::Request {
         status_code: Some(503),
     });
     let mut responses = vec![Err(initial_error); CLOUD_CONFIG_BUNDLE_MAX_ATTEMPTS];
-    responses.extend(vec![Err(refresh_error); CLOUD_CONFIG_BUNDLE_MAX_ATTEMPTS]);
+    responses.extend(vec![Err(retry_error); CLOUD_CONFIG_BUNDLE_MAX_ATTEMPTS]);
     responses.push(Ok(test_bundle()));
     let service = Arc::new(CloudConfigBundleService::new(
         auth_manager_with_plan("business").await,
@@ -1309,20 +1309,101 @@ async fn refresh_replaces_initial_errors_and_recovers_with_success() {
         .expect_err("initial fetch should fail");
     assert_eq!(initial_error.status_code(), Some(500));
 
-    let refresh_service = Arc::clone(&service);
-    let refresh = tokio::spawn(async move { refresh_service.refresh_cache_once().await });
+    let retry_service = Arc::clone(&service);
+    let retry = tokio::spawn(async move { retry_service.get_latest().await });
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(5)).await;
     tokio::task::yield_now().await;
-    assert!(refresh.await.expect("failed refresh task"));
-    let latest_error = service
-        .get_latest()
+    let retry_error = retry
         .await
-        .expect_err("latest failed refresh should replace the initial error");
-    assert_eq!(latest_error.status_code(), Some(503));
+        .expect("retry task")
+        .expect_err("second get_latest should retry instead of replaying cached error");
+    assert_eq!(retry_error.status_code(), Some(503));
 
-    assert!(service.refresh_cache_once().await);
     assert_eq!(service.get_latest().await, Ok(Some(test_bundle())));
+}
+
+struct TimeoutThenSuccessBundleClient {
+    calls: AtomicUsize,
+    bundle: CloudConfigBundle,
+}
+
+impl BundleClient for TimeoutThenSuccessBundleClient {
+    async fn get_bundle(&self, _auth: &CodexAuth) -> Result<CloudConfigBundle, BundleRequestError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            pending::<()>().await;
+        }
+        Ok(self.bundle.clone())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn get_latest_retries_after_timeout_and_recovers() {
+    let codex_home = tempdir().expect("tempdir");
+    let client = Arc::new(TimeoutThenSuccessBundleClient {
+        calls: AtomicUsize::new(0),
+        bundle: test_bundle(),
+    });
+    let service = Arc::new(CloudConfigBundleService::new(
+        auth_manager_with_plan("business").await,
+        Arc::clone(&client),
+        codex_home.path().to_path_buf(),
+        CLOUD_CONFIG_BUNDLE_TIMEOUT,
+    ));
+
+    let first_service = Arc::clone(&service);
+    let first = tokio::spawn(async move { first_service.get_latest().await });
+    tokio::task::yield_now().await;
+    tokio::time::advance(CLOUD_CONFIG_BUNDLE_TIMEOUT + Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    let first_err = first
+        .await
+        .expect("first task")
+        .expect_err("first get_latest should time out");
+    assert_eq!(first_err.code(), CloudConfigBundleLoadErrorCode::Timeout);
+
+    assert_eq!(service.get_latest().await, Ok(Some(test_bundle())));
+    assert_eq!(client.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ineligible_expired_cached_auth_skips_proactive_refresh() {
+    let codex_home = tempdir().expect("tempdir");
+    write_auth_json(
+        codex_home.path(),
+        chatgpt_auth_json_with_last_refresh(
+            "pro",
+            Some("user-pro"),
+            Some("account-pro"),
+            "expired-access-token",
+            "expired-refresh-token",
+            "2020-01-01T00:00:00Z",
+        ),
+    )
+    .expect("write auth");
+    let auth_manager = Arc::new(
+        AuthManager::new(
+            codex_home.path().to_path_buf(),
+            /*enable_codex_api_key_env*/ false,
+            AuthCredentialsStoreMode::File,
+            /*forced_chatgpt_workspace_id*/ None,
+            Some("http://127.0.0.1:9".to_string()),
+            AuthKeyringBackendKind::default(),
+            codex_login::test_support::transport_default_auth_route_config(),
+        )
+        .await,
+    );
+    let service = CloudConfigBundleService::new(
+        auth_manager,
+        Arc::new(PendingBundleClient),
+        codex_home.path().to_path_buf(),
+        CLOUD_CONFIG_BUNDLE_TIMEOUT,
+    );
+
+    let result = tokio::time::timeout(Duration::from_millis(200), service.get_latest())
+        .await
+        .expect("ineligible cached auth must not wait on proactive refresh");
+    assert_eq!(result, Ok(None));
 }
 
 #[test]

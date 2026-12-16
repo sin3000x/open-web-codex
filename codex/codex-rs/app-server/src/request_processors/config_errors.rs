@@ -14,7 +14,28 @@ fn cloud_config_bundle_load_error(err: &std::io::Error) -> Option<&CloudConfigBu
 }
 
 pub(super) fn config_load_error(err: &std::io::Error) -> JSONRPCErrorError {
-    let data = cloud_config_bundle_load_error(err).map(|cloud_error| {
+    config_load_error_for("config_load", err)
+}
+
+pub(super) fn config_load_error_for(
+    operation: &'static str,
+    err: &std::io::Error,
+) -> JSONRPCErrorError {
+    let cloud_error = cloud_config_bundle_load_error(err);
+    tracing::warn!(
+        operation,
+        reason = if cloud_error.is_some() {
+            "cloudConfigBundle"
+        } else {
+            "configLoad"
+        },
+        error_code = ?cloud_error.map(CloudConfigBundleLoadError::code),
+        status_code = ?cloud_error.and_then(CloudConfigBundleLoadError::status_code),
+        io_kind = ?err.kind(),
+        error = %err,
+        "failed to load configuration for app-server request"
+    );
+    let data = cloud_error.map(|cloud_error| {
         let mut data = serde_json::json!({
             "reason": "cloudConfigBundle",
             "errorCode": format!("{:?}", cloud_error.code()),

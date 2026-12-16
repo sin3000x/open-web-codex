@@ -587,6 +587,7 @@ mod tests {
             task_id: Uuid::now_v7(),
             status: "failed".to_string(),
             failure_code: Some("codex_unavailable".to_string()),
+            failure_detail: Some("[unavailable] transport closed".to_string()),
             codex_thread_id: None,
             active_turn_id: None,
             workspace_id: Uuid::now_v7(),
@@ -599,10 +600,49 @@ mod tests {
             projected.failure_code,
             Some(RunFailureCode::CodexUnavailable)
         );
-        assert_eq!(
-            serde_json::to_value(projected).unwrap()["failure_code"],
-            "codex_unavailable"
-        );
+        let json = serde_json::to_value(projected).unwrap();
+        assert_eq!(json["failure_code"], "codex_unavailable");
+        assert!(json.get("failure_detail").is_none());
+    }
+
+    #[test]
+    fn run_projection_maps_typed_codex_failure_codes_and_hides_detail() {
+        for (persisted, expected, expected_json) in [
+            (
+                "codex_rejected",
+                RunFailureCode::CodexRejected,
+                "codex_rejected",
+            ),
+            (
+                "codex_unsupported",
+                RunFailureCode::CodexUnsupported,
+                "codex_unsupported",
+            ),
+            (
+                "codex_platform_error",
+                RunFailureCode::CodexPlatformError,
+                "codex_platform_error",
+            ),
+        ] {
+            let projected = run_from_record(RunRecord {
+                id: Uuid::now_v7(),
+                task_id: Uuid::now_v7(),
+                status: "failed".to_string(),
+                failure_code: Some(persisted.to_string()),
+                failure_detail: Some("internal server path /srv/codex-home".to_string()),
+                codex_thread_id: None,
+                active_turn_id: None,
+                workspace_id: Uuid::now_v7(),
+                attempt: 1,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            });
+
+            assert_eq!(projected.failure_code, Some(expected));
+            let json = serde_json::to_value(projected).unwrap();
+            assert_eq!(json["failure_code"], expected_json);
+            assert!(json.get("failure_detail").is_none());
+        }
     }
 
     #[test]
@@ -612,6 +652,7 @@ mod tests {
             task_id: Uuid::now_v7(),
             status: "failed".to_string(),
             failure_code: Some("raw internal failure detail".to_string()),
+            failure_detail: None,
             codex_thread_id: None,
             active_turn_id: None,
             workspace_id: Uuid::now_v7(),
