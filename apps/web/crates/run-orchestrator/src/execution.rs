@@ -108,8 +108,16 @@ impl RunOrchestrator {
         {
             Ok(()) => Ok(()),
             Err(error) => {
-                self.record_delivery_uncertainty(lease, &started.thread_id)
+                // Cancellation can commit while thread/start is in flight, before
+                // cancel_run has a Thread ID to release.
+                let cancelled = self
+                    .record_delivery_uncertainty(lease, &started.thread_id)
                     .await?;
+                if cancelled {
+                    self.adapter
+                        .abandon_unmaterialized_thread(&workspace, &started.thread_id)
+                        .await?;
+                }
                 Err(error)
             }
         }
@@ -150,13 +158,14 @@ impl RunOrchestrator {
         Ok(())
     }
 
+    /// Returns whether cancellation won the race with Thread delivery.
     async fn record_delivery_uncertainty(
         &self,
         lease: &RunLease,
         thread_id: &str,
-    ) -> Result<(), RunOrchestratorError> {
+    ) -> Result<bool, RunOrchestratorError> {
         let mut transaction = self.db.begin().await?;
-        let updated_run = sqlx::query(
+        let cancelled = sqlx::query_scalar::<_, bool>(
             "UPDATE runs SET codex_thread_id = COALESCE(codex_thread_id, $1), \
                              status = CASE WHEN status = 'cancelled' THEN 'cancelled' \
                                            ELSE 'recovery_pending' END, \
@@ -164,21 +173,17 @@ impl RunOrchestrator {
                                                  ELSE 'thread_delivery_unknown' END, \
                              lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL, \
                              updated_at = now() \
-             WHERE id = $2 AND workspace_id = $3",
+             WHERE id = $2 AND workspace_id = $3 RETURNING status = 'cancelled'",
         )
         .bind(thread_id)
         .bind(lease.run_id)
         .bind(lease.workspace_id)
-        .execute(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await?
-        .rows_affected();
-        if updated_run != 1 {
-            transaction.rollback().await?;
-            return Err(RunOrchestratorError::LeaseLost);
-        }
+        .ok_or(RunOrchestratorError::LeaseLost)?;
         insert_root_agent_projection(&mut transaction, lease, thread_id).await?;
         transaction.commit().await?;
-        Ok(())
+        Ok(cancelled)
     }
 
     async fn fail_lease(

@@ -286,27 +286,39 @@ impl RunOrchestrator {
         let turn_id: Option<String> = row.get("active_turn_id");
         let workspace_id: Uuid = row.get("workspace_id");
         let root_path: Option<String> = row.get("root_path");
-        if let (Some(thread_id), Some(turn_id), Some(root_path)) = (thread_id, turn_id, root_path) {
+        if let (Some(thread_id), Some(root_path)) = (thread_id, root_path) {
             let workspace = open_web_codex_adapter::AuthorizedWorkspace {
                 id: workspace_id.to_string(),
                 root: root_path.into(),
             };
-            if let Err(error) = self
-                .adapter
-                .interrupt_turn(
-                    &workspace,
-                    row.get::<Option<String>, _>("copilot_package_id")
-                        .as_deref(),
-                    &thread_id,
-                    &turn_id,
-                )
-                .await
-            {
+            let (result, failure_code) = match turn_id {
+                Some(turn_id) => (
+                    self.adapter
+                        .interrupt_turn(
+                            &workspace,
+                            row.get::<Option<String>, _>("copilot_package_id")
+                                .as_deref(),
+                            &thread_id,
+                            &turn_id,
+                        )
+                        .await,
+                    "interrupt_failed",
+                ),
+                None => (
+                    self.adapter
+                        .abandon_unmaterialized_thread(&workspace, &thread_id)
+                        .await
+                        .map(|_| ()),
+                    "thread_abandon_failed",
+                ),
+            };
+            if let Err(error) = result {
                 sqlx::query(
-                    "UPDATE runs SET status = 'recovery_pending', failure_code = 'interrupt_failed', \
+                    "UPDATE runs SET status = 'recovery_pending', failure_code = $2, \
                                      updated_at = now() WHERE id = $1 AND status = 'cancelled'",
                 )
                 .bind(request.run_id)
+                .bind(failure_code)
                 .execute(&self.db)
                 .await?;
                 return Err(error.into());

@@ -136,7 +136,7 @@ async fn independent_workspace_is_reused_across_run_lifecycles() {
     let second = RunOrchestrator::new(
         pool.clone(),
         git_runtime.clone(),
-        adapter,
+        adapter.clone(),
         &runtime_key,
         "worker-b",
         Duration::from_secs(30),
@@ -193,7 +193,7 @@ async fn independent_workspace_is_reused_across_run_lifecycles() {
         .unwrap()
         .expect("accepted idempotent Run");
     assert_eq!(enqueued, replayed_before_readiness);
-    let replayed = first.enqueue_run(request).await.unwrap();
+    let replayed = first.enqueue_run(request.clone()).await.unwrap();
     assert_eq!(enqueued, replayed);
     let conflict = first
         .enqueue_run(EnqueueRunRequest {
@@ -511,6 +511,78 @@ async fn independent_workspace_is_reused_across_run_lifecycles() {
         })
         .await
         .unwrap();
+    let cancelled_thread = reconciled.codex_thread_id.as_deref().unwrap();
+    let authorized = open_web_codex_adapter::AuthorizedWorkspace {
+        id: workspace.id.to_string(),
+        root: (&recovery_root).into(),
+    };
+    assert!(matches!(
+        adapter
+            .read_thread(&authorized, None, cancelled_thread)
+            .await,
+        Err(open_web_codex_adapter::AdapterError::Rpc(_))
+    ));
+    adapter
+        .read_thread(&authorized, None, source_thread_id)
+        .await
+        .unwrap();
+    adapter
+        .read_thread(
+            &authorized,
+            None,
+            started_fork.codex_thread_id.as_deref().unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // A single FIFO connection queues cancellation behind the heartbeat but
+    // ahead of Thread delivery. No timing assumptions about thread/start.
+    let serial_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&database_url)
+        .await
+        .unwrap();
+    let worker = RunOrchestrator::new(
+        serial_pool,
+        git_runtime.clone(),
+        adapter.clone(),
+        &runtime_key,
+        "worker-race",
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    let racing = worker
+        .enqueue_run(EnqueueRunRequest {
+            idempotency_key: "cancel-during-provisioning".to_string(),
+            ..request
+        })
+        .await
+        .unwrap();
+    let lease = worker.claim_next().await.unwrap().unwrap();
+    assert_eq!(lease.run_id, racing.id);
+    let (delivery, cancellation) = tokio::join!(
+        biased;
+        worker.execute_lease(&lease),
+        worker.cancel_run(CancelRunRequest {
+            organization_id,
+            actor_id: user_id,
+            allow_organization_admin: false,
+            run_id: racing.id,
+        }),
+    );
+    assert_eq!(cancellation.unwrap().status, "cancelled");
+    assert!(matches!(delivery, Err(RunOrchestratorError::LeaseLost)));
+    let late = worker.get_run(organization_id, racing.id).await.unwrap();
+    assert_eq!(late.status, "cancelled");
+    let late_thread = late
+        .codex_thread_id
+        .as_deref()
+        .expect("late delivery recorded");
+    assert!(matches!(
+        adapter.read_thread(&authorized, None, late_thread).await,
+        Err(open_web_codex_adapter::AdapterError::Rpc(_))
+    ));
+
     std::fs::write(
         git_runtime
             .workspace_path(workspace.id)

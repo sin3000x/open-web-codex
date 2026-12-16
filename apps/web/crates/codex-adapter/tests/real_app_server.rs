@@ -208,6 +208,8 @@ models = [{{ model_id = "mock-model", context_window = 25600 }}]
     )
     .await
     .expect("persist updated model context");
+    let cancelled = adapter.start_thread(&workspace, None).await.unwrap();
+    let other = adapter.start_thread(&workspace, None).await.unwrap();
     host.schedule_restart(host_config(
         &codex_bin,
         profile_home.path(),
@@ -215,6 +217,39 @@ models = [{{ model_id = "mock-model", context_window = 25600 }}]
     ))
     .await
     .expect("schedule Runtime refresh");
+
+    // A queued refresh must not prevent cancellation, nor may cancellation
+    // discard a materialized Thread or another Run's restart protection.
+    let wrong_workspace = AuthorizedWorkspace {
+        id: "workspace-two".to_string(),
+        root: workspace.root.clone(),
+    };
+    assert!(matches!(
+        adapter
+            .abandon_unmaterialized_thread(&wrong_workspace, &cancelled.thread_id)
+            .await,
+        Err(open_web_codex_adapter::AdapterError::Rpc(_))
+    ));
+    assert!(!adapter
+        .abandon_unmaterialized_thread(&workspace, &started.thread_id)
+        .await
+        .unwrap());
+    assert!(adapter
+        .abandon_unmaterialized_thread(&workspace, &cancelled.thread_id)
+        .await
+        .unwrap());
+    assert!(!adapter
+        .abandon_unmaterialized_thread(&workspace, &cancelled.thread_id)
+        .await
+        .unwrap());
+    assert!(matches!(
+        host.apply_scheduled_restart().await,
+        Err(open_web_codex_profile_host::ProfileHostError::RuntimeBusy)
+    ));
+    assert!(adapter
+        .abandon_unmaterialized_thread(&workspace, &other.thread_id)
+        .await
+        .unwrap());
 
     let second_turn = adapter
         .send_user_message(

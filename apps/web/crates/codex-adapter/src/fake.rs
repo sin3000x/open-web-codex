@@ -26,6 +26,7 @@ struct MockThread {
     created_at: String,
     status: String,
     msg_count: u64,
+    unmaterialized: bool,
     updated_at: i64,
 }
 
@@ -235,6 +236,7 @@ impl CodexAdapter for FakeCodexAdapter {
                         created_at: created.clone(),
                         status: "active".into(),
                         msg_count: 0,
+                        unmaterialized: true,
                         updated_at: updated_ts,
                     });
                 }
@@ -273,6 +275,7 @@ impl CodexAdapter for FakeCodexAdapter {
                     let mut s = self.state.lock().await;
                     if let Some(th) = s.threads.iter_mut().find(|t| t.id == th_id) {
                         th.msg_count += 1;
+                        th.unmaterialized = false;
                         th.updated_at = Utc::now().timestamp_millis();
                     }
                 }
@@ -333,7 +336,15 @@ impl CodexAdapter for FakeCodexAdapter {
                 "fork source Thread is required".to_string(),
             ));
         }
-        self.start_thread(target_workspace, None).await
+        let started = self.start_thread(target_workspace, None).await?;
+        let mut state = self.state.lock().await;
+        let fork = state
+            .threads
+            .iter_mut()
+            .find(|thread| thread.id == started.thread_id)
+            .ok_or_else(|| AdapterError::Internal("fake fork was not found".to_string()))?;
+        fork.unmaterialized = false;
+        Ok(started)
     }
 
     async fn read_thread(
@@ -453,6 +464,7 @@ impl CodexAdapter for FakeCodexAdapter {
             .iter_mut()
             .find(|thread| thread.id == thread_id && thread.ws_id == workspace.id)
             .ok_or_else(|| AdapterError::Rpc("fake Thread was not found".to_string()))?;
+        thread.unmaterialized = false;
         thread.status = "interrupted".to_string();
         Ok(())
     }
@@ -577,6 +589,32 @@ impl CodexAdapter for FakeCodexAdapter {
             statuses.remove(login_id);
         }
         Ok(status)
+    }
+
+    async fn abandon_unmaterialized_thread(
+        &self,
+        workspace: &AuthorizedWorkspace,
+        thread_id: &str,
+    ) -> Result<bool, AdapterError> {
+        let mut state = self.state.lock().await;
+        let Some(index) = state
+            .threads
+            .iter()
+            .position(|thread| thread.id == thread_id)
+        else {
+            return Ok(false);
+        };
+        let thread = &state.threads[index];
+        if thread.ws_id != workspace.id {
+            return Err(AdapterError::Rpc(
+                "Thread is not bound to the authorized workspace".to_string(),
+            ));
+        }
+        if !thread.unmaterialized {
+            return Ok(false);
+        }
+        state.threads.remove(index);
+        Ok(true)
     }
 
     async fn archive_thread(

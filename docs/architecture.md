@@ -208,6 +208,11 @@ projection 表。2026-08-12 clean real Web 的 S1/S2/S3 已完成阶段一正常
 - Approval、Root 官方 `request_user_input`、回答持久化和输入队列；
 - Agent execution 的稳定身份、等待状态和完整终态。
 
+Run 取消提交后，调度器中断已登记的活动 Turn。没有活动 Turn 时，Adapter 在重启检查前
+核对当前 Profile 进程和 Workspace 绑定，只释放 Profile Host 仍标记为未落盘的 Thread。
+若取消先于 `thread/start` 返回，交付方记录 Thread ID 后按同一规则释放。取消不归档已有
+历史，也不解除其他 Thread、活动 Turn 或待处理 Server Request 对重启的保护。
+
 Slice 4B.2-A 已删除 Platform Work State/coordination 控制面、Supervisor
 snapshot/binding/continuation 以及 Event Projection 的领域 continuation dispatcher 和主动
 Root Turn。当前投影只保存 Runtime 事实：native Agent、activity、execution、Approval 和

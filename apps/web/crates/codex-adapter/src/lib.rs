@@ -392,6 +392,14 @@ pub trait CodexAdapter: Send + Sync {
         login_id: &str,
     ) -> Result<ProfileLoginStatus, AdapterError>;
 
+    /// Release a bound, process-local Thread without applying a queued restart.
+    /// Returns false for absent or materialized Threads. Never archives history.
+    async fn abandon_unmaterialized_thread(
+        &self,
+        workspace: &AuthorizedWorkspace,
+        thread_id: &str,
+    ) -> Result<bool, AdapterError>;
+
     /// Archive a stored Thread. Archiving does not resume the Thread, so it
     /// does not depend on the Task's Copilot package still being configured.
     async fn archive_thread(
