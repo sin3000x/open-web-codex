@@ -416,14 +416,16 @@ function findPreparedPath(body) {
 }
 
 function findMapEmbed(body) {
-  const text = JSON.stringify(body);
-  const match = text.match(
-    /::codex-inline-vis\{artifact="([^"]+)"\}/,
+  const embed = findLatestKey(body, ["embed"], (value) =>
+    value?.syntax === "codex-inline-vis.artifact.v1" &&
+    typeof value.code === "string" &&
+    /^::codex-inline-vis\{artifact="[^"]+"\}$/.test(value.code),
   );
-  return match ? match[0] : "";
+  assert(embed, "map Tool output omitted the structured artifact embed");
+  return embed.code;
 }
 
-function rootFinalMessageHasStandaloneMapEmbed(events, rootThreadId) {
+function rootFinalMessageHasStandaloneMapEmbed(events, rootThreadId, expectedEmbed) {
   const rootMessages = events
     .filter((event) => {
       if (event.thread_id !== rootThreadId) return false;
@@ -444,7 +446,7 @@ function rootFinalMessageHasStandaloneMapEmbed(events, rootThreadId) {
   const finalMessage = rootMessages.at(-1) ?? "";
   return finalMessage
     .split(/\r?\n/)
-    .some((line) => /^::codex-inline-vis\{artifact="[^"]+"\}$/.test(line.trim()));
+    .some((line) => line.trim() === expectedEmbed);
 }
 
 function hasCall(text, callId) {
@@ -792,7 +794,7 @@ class DeterministicModelServer {
     return message(
       "done",
       "已完成仓网现状评估。12h 时效达标率已计算，地图已生成。" +
-        "\n\n" + (embed || "::codex-inline-vis{artifact=\"deterministic-map\"}"),
+        "\n\n" + embed,
     );
   }
 }
@@ -1174,7 +1176,12 @@ async function runCase(index) {
       preparedFiles.includes(preparedOutputPath),
       "prepared Workspace file was not persisted",
     );
-    if (!rootFinalMessageHasStandaloneMapEmbed(events, response.thread_id)) {
+    const delivery = itemData(mapEvent).result?.structuredContent;
+    const ref = delivery?.artifact?.ref;
+    assert(typeof ref === "string" && ref.length > 0, "map Tool Item omitted artifact ref");
+    const expectedEmbed = `::codex-inline-vis{artifact="${ref}"}`;
+    assert.equal(delivery.embed?.code, expectedEmbed);
+    if (!rootFinalMessageHasStandaloneMapEmbed(events, response.thread_id, expectedEmbed)) {
       throw new NativeRuntimeBlocker("root_map_embed_not_delivered", {
         root_thread_id: response.thread_id,
         map_producer_projected: true,

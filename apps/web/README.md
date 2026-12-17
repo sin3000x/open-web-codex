@@ -133,7 +133,8 @@ Turn: data preparation, one `evaluate_baseline` call with no route, cost or
 prepared-input arguments, the coverage map data and the map card. It asserts the
 exact Tool sequence, completed MCP Items, Resource provenance for the baseline
 and map data only (route and cost matrices are internal and must not be linked),
-the persisted prepared file, the standalone map embed, and that no collaboration
+the persisted prepared file, and a standalone embed in the final reply matching
+the map Tool Item’s exact artifact reference. It also verifies that no collaboration
 Item or child Agent is projected.
 
 The real Provider gate is opt-in and shares the bounded Provider proxy, fixture
