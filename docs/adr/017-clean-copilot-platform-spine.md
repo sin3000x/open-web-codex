@@ -274,8 +274,8 @@ Clean Spine 只有同时满足以下条件才完成：
 
 - 当前事实与验证等级：`docs/capability-baseline.md`
 - 当前和下一里程碑：`docs/development-plan.md`
-- Copilot 目标架构：`docs/supervisor-agent-skill-tool-architecture.md`
-- M2 owner、合同、删除门与工作包：`docs/agent-capability-lifecycle-plan.md`
+- Copilot 目标架构：`e22d0f20:docs/supervisor-agent-skill-tool-architecture.md`
+- M2 owner、合同、删除门与工作包：`e22d0f20:docs/agent-capability-lifecycle-plan.md`
 - 仓网迁移输入：`docs/enterprise-supervisor-copilot-plan.md`
 - 当前代码图谱：`.ua/knowledge-graph.json`；图谱用于结构导航，新增文件仍需以 HEAD 源码
   复核。

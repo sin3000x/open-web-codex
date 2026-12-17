@@ -13,14 +13,11 @@
 | 产品北极星 | [产品愿景](product-vision.md) | 最终服务谁、解决什么问题、形成什么产品 | V1 功能清单、当前代码状态 |
 | 产品要求 | [产品设计](product-design.md) | 当前 V1 的用户流程、功能、状态和验收标准 | 证明能力已经实现 |
 | 目标架构推演 | [企业多 Agent 平台架构](enterprise-agent-platform-architecture.md) | 为什么需要这些能力，方案如何比较并收敛 | 充当当前代码说明或任务清单 |
-| 多 Agent 专项演进 | [协同演进](multi-agent-collaboration-evolution.md) 与 [信息交换演进](agent-information-exchange-evolution.md) | 两条核心能力怎样分阶段演进、当前处于哪里、每阶段怎样验收 | 改写全项目路线图或提前声明条件能力 |
-| 阶段二研究输入 | [Supervisor、Agent、Skill 与 Tool](supervisor-agent-skill-tool-architecture.md) | 公开 Copilot 创作平台曾评估过哪些对象与边界 | 充当阶段一架构或实施合同 |
 | 当前架构 | [系统架构](architecture.md) | 当前系统组成、事实所有者和运行边界 | 保存长期设想和实现历史 |
 | 安全边界 | [安全模型](security-model.md) | 资产、信任边界、授权链和不可削弱的安全属性 | 宣称某项门禁已经通过 |
 | 能力证据 | [能力基线](capability-baseline.md) | 当前构建中什么已实现、验证到什么程度、还缺什么 | 描述产品愿景或未来任务 |
 | 中期顺序 | [产品与工程路线图](roadmap.md) | 各阶段交付什么结果、进入和退出条件是什么 | 保存逐文件任务和完成历史 |
 | 近期执行 | [开发计划](development-plan.md) | 当前与下一个里程碑的任务、阻塞和验收 | 重复全部长期路线图 |
-| 阶段二候选输入 | [Copilot 开发平台实施计划](agent-capability-lifecycle-plan.md) | 公开 Tool、Skill、Agent、Supervisor、Copilot 平台怎样按 owner、合同、删除门和验收门实施 | 充当阶段一当前计划或宣称能力已经成立 |
 | 运行操作 | [本地运行手册](mvp-runbook.md) | 如何启动、配置、验证和排错 | 定义产品或架构 |
 | 开发约束 | [项目 Agent Guide](../AGENTS.md) | 修改代码时必须遵守的所有权、流程和验证规则 | 代替面向读者的产品文档 |
 
@@ -73,25 +70,6 @@
 - [Enterprise Supervisor Copilot 冻结迁移输入](enterprise-supervisor-copilot-plan.md)：
   保存仓网 6.0 原型的角色、算法和旧 Case/E2E 输入；已冻结，不再作为当前合同或新增
   补丁入口，迁移完成后删除。
-- [Copilot 开发平台实施计划](agent-capability-lifecycle-plan.md)：
-  公开 SDK、Studio、Catalog 和 Marketplace 的阶段二候选实施输入；当前不据此推进
-  阶段一实现。
-
-### 多 Agent 历史研究输入
-
-- [多 Agent 协同：从单一执行到可治理协作](multi-agent-collaboration-evolution.md)：
-  保存协同成熟度推演。当前阶段只采用其中与 Codex 原生 Root/child、wait/mailbox、
-  steer 和终态一致的原则，不采用 Work State、Assignment 或 Platform 调度方案。
-- [Agent 信息交换：从消息传递到可追溯的协作事实](agent-information-exchange-evolution.md)：
-  保存旧 typed resource/Artifact/Ledger 方案比较。当前合同已经收敛为 Runtime 消息/上下文、
-  provider-owned MCP Resource、普通 Workspace 文件和仅用于最终交付的 Artifact，不采用 Platform
-  Resource Broker/Ledger。
-- [Supervisor、Agent、Skill 与 Tool 的分层架构](supervisor-agent-skill-tool-architecture.md)：
-  保存公开 SDK/Studio/Catalog 的阶段二研究输入；其中 Work State、Data Intake、
-  Resource Broker、Run Completion 和 Root-only 输入设计已被 ADR-018 否决。
-
-这三篇不再拥有当前阶段标记、实施顺序或验收门。阶段一只以 ADR-018、ADR-019 和开发计划为准；
-“是否已经实现”只以能力基线和代码验证为准。
 
 ### 架构决策
 

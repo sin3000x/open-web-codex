@@ -12,7 +12,7 @@
 | 产品北极星 | `docs/product-vision.md` |
 | 关联架构 | `docs/architecture.md` |
 | 安全模型 | `docs/security-model.md` |
-| 阶段二研究输入 | `docs/supervisor-agent-skill-tool-architecture.md` |
+| 长期架构取舍 | `docs/enterprise-agent-platform-architecture.md` |
 | 能力事实 | `docs/capability-baseline.md` |
 | 中期路线 | `docs/roadmap.md` |
 | 研发计划 | `docs/development-plan.md` |
