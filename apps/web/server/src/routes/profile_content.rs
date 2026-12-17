@@ -4,17 +4,15 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
-use open_web_codex_adapter::{CodexAdapter, ProfileMutation, ProfileQuery, RuntimeFailureClass};
+use open_web_codex_adapter::{CodexAdapter, ProfileMutation, ProfileQuery};
 use open_web_codex_platform_contracts::error::PlatformError;
 use open_web_codex_platform_contracts::{
-    AgentSummary, AgentsSettings, CreateAgentRequest, CreatePromptRequest, DeleteAgentQuery,
-    DeletePromptRequest, MovePromptRequest, ProfileTextFile, PromptEntry, PromptListQuery,
-    RememberApprovalRuleRequest, SetAgentsCoreRequest, SetExperimentalFeatureRequest,
-    UpdateAgentRequest, UpdatePromptRequest, WriteProfileTextFileRequest,
+    AgentSummary, AgentsSettings, CreateAgentRequest, DeleteAgentQuery, ProfileTextFile,
+    SetAgentsCoreRequest, SetExperimentalFeatureRequest, UpdateAgentRequest,
+    WriteProfileTextFileRequest,
 };
 use open_web_codex_platform_store::AppState;
 use serde_json::{json, Value};
-use sqlx::Row;
 use toml_edit::{value, DocumentMut};
 use uuid::Uuid;
 
@@ -27,8 +25,6 @@ type ApiResult<T> = Result<Json<T>, ApiError>;
 const MAX_PROFILE_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const DEFAULT_MAX_THREADS: u32 = 6;
 const DEFAULT_MAX_DEPTH: u32 = 1;
-
-static RULES_WRITE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 
 pub async fn set_experimental_feature(
     State(state): State<AppState>,
@@ -60,50 +56,6 @@ pub async fn read_profile_file(
     let root = profile_root(&profile)?;
     let path = profile_file_path(root, &kind)?;
     Ok(Json(read_text_file(&path).await?))
-}
-
-pub async fn write_profile_file(
-    State(state): State<AppState>,
-    auth: AuthenticatedUser,
-    AxumPath(kind): AxumPath<String>,
-    Extension(adapter): Extension<Arc<dyn CodexAdapter>>,
-    Extension(profile): Extension<RuntimeProfileBinding>,
-    Json(request): Json<WriteProfileTextFileRequest>,
-) -> ApiResult<Value> {
-    authorize_profile(&state, &auth, &profile).await?;
-    validate_text_size(&request.content)?;
-    let root = profile_root(&profile)?;
-    let path = profile_file_path(root, &kind)?;
-    if kind == "config" {
-        request
-            .content
-            .parse::<DocumentMut>()
-            .map_err(|_| bad_request("Codex configuration is not valid TOML"))?;
-    }
-    let previous = tokio::fs::read(&path).await.ok();
-    atomic_write(&path, request.content.as_bytes()).await?;
-    if kind == "config" {
-        if let Err(error) = adapter.query_profile(ProfileQuery::Config).await {
-            let restored = match previous {
-                Some(previous) => atomic_write(&path, &previous).await.err(),
-                None => tokio::fs::remove_file(&path).await.err().map(io_error),
-            };
-            if restored.is_some() {
-                tracing::error!(
-                    operation = "profile.config.write",
-                    "failed to restore Codex configuration after Runtime validation failed"
-                );
-            }
-            let api_error = runtime_error("profile.config.validate", &error);
-            // Only a Runtime answer about the new file is a validation verdict;
-            // transport or platform failures keep their typed status.
-            if error.class() == RuntimeFailureClass::Rejected {
-                return Err(bad_request("Codex rejected the updated configuration"));
-            }
-            return Err(api_error);
-        }
-    }
-    Ok(Json(json!({ "status": "ok" })))
 }
 
 pub async fn get_agents(
@@ -352,185 +304,6 @@ pub async fn write_agent_config(
     Ok(Json(json!({ "status": "ok" })))
 }
 
-pub async fn list_prompts(
-    State(state): State<AppState>,
-    auth: AuthenticatedUser,
-    Query(query): Query<PromptListQuery>,
-    Extension(profile): Extension<RuntimeProfileBinding>,
-) -> ApiResult<Vec<PromptEntry>> {
-    let project_id = authorize_run_project(&state, &auth, query.run_id).await?;
-    let root = profile_root(&profile)?;
-    let mut prompts =
-        discover_prompts(&prompt_dir(root, project_id, "workspace")?, "workspace").await?;
-    prompts.extend(discover_prompts(&prompt_dir(root, project_id, "global")?, "global").await?);
-    prompts.sort_by(|left, right| {
-        left.name
-            .cmp(&right.name)
-            .then(left.scope.cmp(&right.scope))
-    });
-    Ok(Json(prompts))
-}
-
-pub async fn create_prompt(
-    State(state): State<AppState>,
-    auth: AuthenticatedUser,
-    Extension(profile): Extension<RuntimeProfileBinding>,
-    Json(request): Json<CreatePromptRequest>,
-) -> ApiResult<PromptEntry> {
-    let project_id = authorize_run_project(&state, &auth, request.run_id).await?;
-    let name = validate_identifier(&request.name, "prompt")?;
-    let scope = validate_scope(&request.scope)?;
-    let directory = prompt_dir(profile_root(&profile)?, project_id, scope)?;
-    let path = directory.join(format!("{name}.md"));
-    if tokio::fs::try_exists(&path).await.map_err(io_error)? {
-        return Err(conflict("Prompt already exists"));
-    }
-    let file = build_prompt_file(
-        &request.description,
-        &request.argument_hint,
-        &request.content,
-    )?;
-    atomic_write(&path, file.as_bytes()).await?;
-    Ok(Json(prompt_entry(
-        name,
-        scope,
-        request.description,
-        request.argument_hint,
-        request.content,
-    )))
-}
-
-pub async fn update_prompt(
-    State(state): State<AppState>,
-    auth: AuthenticatedUser,
-    Extension(profile): Extension<RuntimeProfileBinding>,
-    Json(request): Json<UpdatePromptRequest>,
-) -> ApiResult<PromptEntry> {
-    let project_id = authorize_run_project(&state, &auth, request.run_id).await?;
-    let (scope, old_name) = parse_prompt_id(&request.path)?;
-    let name = validate_identifier(&request.name, "prompt")?;
-    let directory = prompt_dir(profile_root(&profile)?, project_id, scope)?;
-    let old_path = directory.join(format!("{old_name}.md"));
-    if !tokio::fs::try_exists(&old_path).await.map_err(io_error)? {
-        return Err(not_found("Prompt was not found"));
-    }
-    let next_path = directory.join(format!("{name}.md"));
-    if next_path != old_path && tokio::fs::try_exists(&next_path).await.map_err(io_error)? {
-        return Err(conflict("Prompt already exists"));
-    }
-    let file = build_prompt_file(
-        &request.description,
-        &request.argument_hint,
-        &request.content,
-    )?;
-    atomic_write(&next_path, file.as_bytes()).await?;
-    if next_path != old_path {
-        tokio::fs::remove_file(old_path).await.map_err(io_error)?;
-    }
-    Ok(Json(prompt_entry(
-        name,
-        scope,
-        request.description,
-        request.argument_hint,
-        request.content,
-    )))
-}
-
-pub async fn delete_prompt(
-    State(state): State<AppState>,
-    auth: AuthenticatedUser,
-    Extension(profile): Extension<RuntimeProfileBinding>,
-    Json(request): Json<DeletePromptRequest>,
-) -> ApiResult<Value> {
-    let project_id = authorize_run_project(&state, &auth, request.run_id).await?;
-    let (scope, name) = parse_prompt_id(&request.path)?;
-    let path = prompt_dir(profile_root(&profile)?, project_id, scope)?.join(format!("{name}.md"));
-    match tokio::fs::remove_file(path).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(io_error(error)),
-    }
-    Ok(Json(json!({ "status": "ok" })))
-}
-
-pub async fn move_prompt(
-    State(state): State<AppState>,
-    auth: AuthenticatedUser,
-    Extension(profile): Extension<RuntimeProfileBinding>,
-    Json(request): Json<MovePromptRequest>,
-) -> ApiResult<PromptEntry> {
-    let project_id = authorize_run_project(&state, &auth, request.run_id).await?;
-    let (old_scope, name) = parse_prompt_id(&request.path)?;
-    let scope = validate_scope(&request.scope)?;
-    if old_scope == scope {
-        return Err(conflict("Prompt is already in that scope"));
-    }
-    let root = profile_root(&profile)?;
-    let old_path = prompt_dir(root, project_id, old_scope)?.join(format!("{name}.md"));
-    let next_path = prompt_dir(root, project_id, scope)?.join(format!("{name}.md"));
-    if tokio::fs::try_exists(&next_path).await.map_err(io_error)? {
-        return Err(conflict("Prompt already exists in the target scope"));
-    }
-    let content = tokio::fs::read_to_string(&old_path)
-        .await
-        .map_err(io_error)?;
-    atomic_write(&next_path, content.as_bytes()).await?;
-    tokio::fs::remove_file(old_path).await.map_err(io_error)?;
-    let (description, argument_hint, body) = parse_frontmatter(&content);
-    Ok(Json(prompt_entry(
-        name,
-        scope,
-        description,
-        argument_hint,
-        body,
-    )))
-}
-
-pub async fn remember_approval_rule(
-    State(state): State<AppState>,
-    auth: AuthenticatedUser,
-    Extension(profile): Extension<RuntimeProfileBinding>,
-    Json(request): Json<RememberApprovalRuleRequest>,
-) -> ApiResult<Value> {
-    authorize_run_project(&state, &auth, request.run_id).await?;
-    let command = request
-        .command
-        .into_iter()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .collect::<Vec<_>>();
-    if command.is_empty()
-        || command.len() > 32
-        || command.iter().any(|value| value.len() > 512)
-        || command.iter().map(String::len).sum::<usize>() > 4096
-    {
-        return Err(bad_request("Invalid approval command prefix"));
-    }
-    let rule = format!(
-        "prefix_rule(\n    pattern = [{}],\n    decision = \"allow\",\n)\n",
-        command
-            .iter()
-            .map(|value| serde_json::to_string(value).expect("string serialization"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let path = profile_root(&profile)?.join("rules").join("default.rules");
-    let lock = RULES_WRITE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
-    let _guard = lock.lock().await;
-    let mut current = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-    if !current.contains(&rule) {
-        if !current.is_empty() && !current.ends_with('\n') {
-            current.push('\n');
-        }
-        if !current.is_empty() {
-            current.push('\n');
-        }
-        current.push_str(&rule);
-        atomic_write(&path, current.as_bytes()).await?;
-    }
-    Ok(Json(json!({ "ok": true })))
-}
-
 async fn agents_settings(
     adapter: &dyn CodexAdapter,
     root: &Path,
@@ -623,29 +396,6 @@ async fn authorize_profile(
     profile: &RuntimeProfileBinding,
 ) -> Result<(), ApiError> {
     require_runtime_profile(&state.db, auth, &profile.runtime_key).await
-}
-
-async fn authorize_run_project(
-    state: &AppState,
-    auth: &AuthenticatedUser,
-    run_id: Uuid,
-) -> Result<Uuid, ApiError> {
-    let row = sqlx::query(
-        "SELECT project_id, requested_by FROM runs WHERE id = $1 AND organization_id = $2",
-    )
-    .bind(run_id)
-    .bind(auth.organization_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|_| database_error())?
-    .ok_or_else(|| not_found("Run was not found"))?;
-    let requested_by: Option<Uuid> = row.get("requested_by");
-    if requested_by != Some(auth.user_id)
-        && !matches!(auth.organization_role.as_str(), "owner" | "admin")
-    {
-        return Err(not_found("Run was not found"));
-    }
-    Ok(row.get("project_id"))
 }
 
 fn profile_root(profile: &RuntimeProfileBinding) -> Result<&Path, ApiError> {
@@ -769,129 +519,6 @@ async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn prompt_dir(root: &Path, project_id: Uuid, scope: &str) -> Result<PathBuf, ApiError> {
-    match validate_scope(scope)? {
-        "workspace" => Ok(root.join("web-prompts").join(project_id.to_string())),
-        "global" => Ok(root.join("prompts")),
-        _ => unreachable!(),
-    }
-}
-
-async fn discover_prompts(directory: &Path, scope: &str) -> Result<Vec<PromptEntry>, ApiError> {
-    tokio::fs::create_dir_all(directory)
-        .await
-        .map_err(io_error)?;
-    let mut entries = tokio::fs::read_dir(directory).await.map_err(io_error)?;
-    let mut prompts = Vec::new();
-    while let Some(entry) = entries.next_entry().await.map_err(io_error)? {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("md") {
-            continue;
-        }
-        let Some(name) = path.file_stem().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        if validate_identifier(name, "prompt").is_err() {
-            continue;
-        }
-        let Ok(content) = tokio::fs::read_to_string(&path).await else {
-            continue;
-        };
-        if content.len() > MAX_PROFILE_TEXT_BYTES {
-            continue;
-        }
-        let (description, argument_hint, body) = parse_frontmatter(&content);
-        prompts.push(prompt_entry(
-            name.to_string(),
-            scope,
-            description,
-            argument_hint,
-            body,
-        ));
-    }
-    Ok(prompts)
-}
-
-fn prompt_entry(
-    name: String,
-    scope: &str,
-    description: Option<String>,
-    argument_hint: Option<String>,
-    content: String,
-) -> PromptEntry {
-    PromptEntry {
-        path: format!("{scope}:{name}"),
-        name,
-        description,
-        argument_hint,
-        content,
-        scope: scope.to_string(),
-    }
-}
-
-fn build_prompt_file(
-    description: &Option<String>,
-    argument_hint: &Option<String>,
-    content: &str,
-) -> Result<String, ApiError> {
-    validate_text_size(content)?;
-    let description = normalized(description.clone());
-    let argument_hint = normalized(argument_hint.clone());
-    if description.is_none() && argument_hint.is_none() {
-        return Ok(content.to_string());
-    }
-    let mut output = String::from("---\n");
-    if let Some(description) = description {
-        output.push_str(&format!("description: {}\n", json!(description)));
-    }
-    if let Some(argument_hint) = argument_hint {
-        output.push_str(&format!("argument-hint: {}\n", json!(argument_hint)));
-    }
-    output.push_str("---\n");
-    output.push_str(content);
-    validate_text_size(&output)?;
-    Ok(output)
-}
-
-fn parse_frontmatter(content: &str) -> (Option<String>, Option<String>, String) {
-    let Some(rest) = content.strip_prefix("---\n") else {
-        return (None, None, content.to_string());
-    };
-    let Some((header, body)) = rest.split_once("\n---\n") else {
-        return (None, None, content.to_string());
-    };
-    let mut description = None;
-    let mut argument_hint = None;
-    for line in header.lines() {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let parsed = serde_json::from_str::<String>(value.trim())
-            .unwrap_or_else(|_| value.trim().trim_matches(['\'', '"']).to_string());
-        match key.trim() {
-            "description" => description = Some(parsed),
-            "argument-hint" | "argument_hint" => argument_hint = Some(parsed),
-            _ => {}
-        }
-    }
-    (description, argument_hint, body.to_string())
-}
-
-fn parse_prompt_id(value: &str) -> Result<(&str, String), ApiError> {
-    let (scope, name) = value
-        .split_once(':')
-        .ok_or_else(|| bad_request("Invalid prompt identifier"))?;
-    let scope = validate_scope(scope)?;
-    Ok((scope, validate_identifier(name, "prompt")?))
-}
-
-fn validate_scope(scope: &str) -> Result<&str, ApiError> {
-    match scope {
-        "workspace" | "global" => Ok(scope),
-        _ => Err(bad_request("Invalid prompt scope")),
-    }
-}
-
 fn validate_identifier(value: &str, label: &str) -> Result<String, ApiError> {
     let value = value.trim();
     if value.is_empty()
@@ -971,13 +598,6 @@ fn runtime_error(
         "Profile configuration",
         super::runtime_errors::RuntimeErrorScope::Profile,
         error,
-    )
-}
-
-fn database_error() -> ApiError {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(PlatformError::internal("database operation failed")),
     )
 }
 

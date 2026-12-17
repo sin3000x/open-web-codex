@@ -109,7 +109,6 @@ pub fn router(
             "/profile/rate-limits",
             axum::routing::get(profile::rate_limits),
         )
-        .route("/profile/usage", axum::routing::get(profile::usage))
         .route(
             "/profile/collaboration-modes",
             axum::routing::get(profile::collaboration_modes),
@@ -143,8 +142,7 @@ pub fn router(
         )
         .route(
             "/profile/files/{kind}",
-            axum::routing::get(profile_content::read_profile_file)
-                .put(profile_content::write_profile_file),
+            axum::routing::get(profile_content::read_profile_file),
         )
         .route(
             "/profile/agents",
@@ -167,21 +165,6 @@ pub fn router(
             "/profile/agents/{name}/config",
             axum::routing::get(profile_content::read_agent_config)
                 .put(profile_content::write_agent_config),
-        )
-        .route(
-            "/profile/prompts",
-            axum::routing::get(profile_content::list_prompts)
-                .post(profile_content::create_prompt)
-                .put(profile_content::update_prompt)
-                .delete(profile_content::delete_prompt),
-        )
-        .route(
-            "/profile/prompts/move",
-            axum::routing::post(profile_content::move_prompt),
-        )
-        .route(
-            "/profile/approval-rules",
-            axum::routing::post(profile_content::remember_approval_rule),
         )
         .route("/approvals", axum::routing::get(approvals::list_pending))
         .route(

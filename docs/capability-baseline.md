@@ -594,11 +594,8 @@ malformed Role 和 Indonesia/Thailand native Workspace exact gate 也在删除�
 | Browser 产品入口 | 生产 `index.html` 只经 `browser-entry.ts` 渲染 `WebApp`；`src`/`browser` 的 non-test 文件都在该入口的 import graph 内，无 `@tauri-apps/*` alias 或 shim；已按 TypeScript 引用清理未使用的客户端方法和类型 | E2 单一生产入口，服务端路由另行核查 |
 | Web UI parity | 历史 `check-main-ui-parity`、Git/UI overlay 和手工 SHA 清单已删除 | 已删除第二 UI truth；当前以类型检查、组件/合同测试、生产构建和真实浏览器验收为准 |
 | Browser Terminal | 生产 `/web` WebApp 不调用 Terminal API；旧 App 路径仍保留 Workspace Terminal UI。Server 打开 Terminal 时按 `run.updated_at DESC` 猜一个最新 Run，并把输出投影到该 Run | E1 legacy 残余；多 Task/fork 时会错配会话，待确认旧 App 退出后原子删除，当前不建设新 selector |
-| Browser local usage | 旧 App 的 `/profile/usage` 同时从 `run_events` 近似重算 token/turn，并在完全空时切换到 official `account/usage`；生产 `/web` 未调用 | E1 legacy 双 owner；随旧 App 删除，不建设第二 usage aggregator；`provider_call_metrics` 独立保留真实观测 |
-| Browser remembered approval | 生产 `/web` 不使用 `/profile/approval-rules`；该 route 只凭 Run 授权接收 Browser 自报命令前缀并永久写 Profile `default.rules`，不绑定 pending approval/item/version/Profile | 已证实永久执行授权旁路；后续原子删除，当前仓网链只使用 exact pending approval accept/decline |
-| Browser raw Profile files | 生产 `/web` 不使用 `/profile/files/{agents|config}`；config PUT 直接替换整个 `config.toml`，只在事后调用 `config/read`，绕过 official expected-version CAS 和 reload owner | 已证实配置写旁路；后续整链删除，Workspace `AGENTS.md` 文件面不受影响 |
+| Profile 文件 | 旧整文件 PUT、独立提示词管理和永久命令授权入口已关闭。DeepSeek 验收脚本仍通过 GET 读取配置。 | 授权决定使用待处理审批及其版本；用量按 Thread 及 Provider 各自的合同读取。 |
 | Browser Workspace preferences | 生产 `/web` 不使用 `browser_workspace_preferences`；旧 App 路径仍可存任意 JSON、不会实际应用却回显为 applied 的 Runtime 参数，以及取出后经 Terminal 自动执行的 worktree setup script | E1 legacy 假能力/危险执行残余；与 Terminal/Usage 同片删除，不保留为未来 Workspace 合同 |
-| Browser custom prompts | 生产 `/web` 不使用 `/profile/prompts`；Platform 自行扫描和编辑 `$CODEX_HOME/web-prompts/<project>` 与 `$CODEX_HOME/prompts`，但 latest official 没有 prompts discovery/API，只有 cwd-scoped Skills/Plugins | E1 legacy Profile 污染；与旧 App 同片删除，不迁移为另一套 Prompt 系统 |
 | Task→Workspace 固定合同 | Task 持久化唯一 Workspace；Run/fork/recovery 只能继承；Browser 无 Run-level 选择权 | E2；HTTP、数据库、orchestrator 与 Browser 定向测试通过 |
 | 通用 Workspace 文件 | `/workspaces/{id}/files` + `GitRuntime` 是当前唯一用户上传/浏览/编辑文件产品面；Web 逐文件处理 conflict，同 Workspace 两 Task 共享和跨租户拒绝已通过 | E4 normal path；真实 Workspace 文件进入 S1/S2/S3 |
 | MCP Resource | Codex 官方 Tool Item/ResourceLink/read_resource 与供应链 Workspace-scoped ResourceStore 形成 Network typed provider 数据链；Data inspection 只返回 inline `workspace_source_profile.v3`、source units 和 `workspace_source_inspection.v2` identity，不注册 Data Resource template。Network 通过 package-owned facade 使用 Profile+Workspace `supply_chain` Resource 域；ResourceRef/codec/bounds/store/runtime/Workspace primitives 已由领域无关的 `open-web-codex-provider-sdk` 提供，仓网只保留领域模型与算法。Platform 不存内容、不建 Broker、handoff ledger、latest 或相似性匹配 | focused 回归覆盖 inspection identity、Data Resource surface empty、Network Resource scope/ref 拒绝、prepared fresh reuse 与 pair-level partial reuse；真实 Web 耗时待本轮复测 |
@@ -630,7 +627,7 @@ ADR-018 是阶段一规范裁决，Codex 子树 seam 只由 Patch Map 分类。�
 | `B-PROVIDER-OWNER` | 后续 backlog | `apps/web/crates/provider-service/src/secured.rs` 的 `profile_provider_definitions`、`apps/web/crates/platform-store/src/configuration.rs` 的 global default 与 Profile config/Runtime 重复 | 默认选择、已物化 Thread 实际 pair 和 refresh 被不同 owner 覆盖 | 当前 R2 只补 exact 真实 gate 依赖；全量 owner 收敛仅在仓网 gate 证明会选错 Provider/model 时提前 | Profile config/Runtime 拥有定义、未来 Thread default 和 Thread actual pair；Platform 只留密文 Secret 与必要 audit | 已证实，不阻断当前关键链 |
 | `B-THREAD-HISTORY` | 后续 backlog | `codex-adapter/src/real.rs` 的 history mode/隐藏 Thread，`routes/threads.rs` 的 overlay，`WebApp.tsx`/`webThreadHistory.ts` 的 live/history 启发式合并 | 连续同文本消息误去重，Task/Run status 可以冒充 official Thread/Turn 事实 | 全量 Thread/Run/history/lease 轻纠偏是后续 backlog；只有当前 E2E 证明消息投递错乱才同原子修复 | Codex Runtime 拥有 Thread/Turn/Item/history，Platform 只做授权和 exact Item 投影 | 已证实，不阻断当前关键链 |
 | `B-EVENT-BOUND` | 后续 backlog | `apps/web/server/src/event_projection.rs` 和 Browser item renderer 仍按动态 Tool 名/文本猜 command/diff，unknown event 可进对话，多类 payload 无统一限长/retention owner | 事件污染、过大持久化与未授权内容暴露 | 保留 `run_events` sequence/provenance；普通 RunEvent 不广播 private Resource ref；若仓网真实 gate 证明泄密才成为当前安全门 | Platform 只投影 bounded typed Runtime 事实；unknown 不猜内容 | 已证实，当前仅保留泄密负向门 |
-| `B-BROWSER-LEGACY` | 后续 backlog | 生产只有 `browser-entry.ts`→`WebApp`，入口图外的 Browser 源码已删除，但服务端 Terminal/Usage/prompts/preferences/raw Profile writer/记忆 approval routes 仍在 | 继续维护第二 UI/API 表面，其中规则/整文件写面可绕过 official CAS/approval | 统一收缩已记入 backlog，不再作为仓网前置；只在真实关键链调用到旧入口时前移 | Browser 只保留 WebApp typed surface；Server 路由按 production reachability 原子删除，不建替代子系统 | 已证实，不阻断当前关键链 |
+| `B-BROWSER-LEGACY` | 后续 backlog | 生产只有 `browser-entry.ts`→`WebApp`，入口图外的 Browser 源码已删除，但服务端 Terminal/preferences routes 仍在 | 继续维护第二 UI/API 表面 | 统一收缩已记入 backlog，不再作为仓网前置；只在真实关键链调用到旧入口时前移 | Browser 只保留 WebApp typed surface；Server 路由按 production reachability 原子删除，不建替代子系统 | 已证实，不阻断当前关键链 |
 | `B-PROFILE-AUTH` | 后续 backlog | `apps/web/server/src/main.rs::import_file_backed_codex_auth_if_missing` 在单 Profile 过渡模式可从宿主 home 导入 `auth.json` | 未来多用户身份边界不成立 | 当前单 Profile 不阻断；启用多用户前必须删除宿主默认导入并完成隔离矩阵 | Profile 认证由显式用户/Profile owner 提供，不读服务器操作者 home | 已证实，多用户触发 |
 | `D-CONTROL-PLANE` | 已删除 | migration 55 和 fresh-schema gate 证明 Work State/coordination 十表、Supervisor snapshot/binding/continuation 六表及对应 crate/route/MCP/gate 不存在 | 曾与 Codex context/mailbox/scheduler 形成第二控制面 | 不建替代状态机 | Codex 拥有协作；Platform 仅保留 Agent/Approval/Audit 投影 | 已完成，需继续通过 fresh-schema denial |
 | `D-CATALOG-MANIFEST` | 已删除 | Catalog/Studio/Python publish 生产链与无 owner 表已删；migration 56 删 `profile_capabilities`，ProfileHost 只验证 official initialize 四字段 | 曾在 Codex 原生 Skill/Role/MCP discovery 上叠加发布/安装/本地 manifest truth | 阶段一 built-in 只走 Profile seed + Runtime discovery；公开 Studio/SDK 后移 | Codex 拥有 discovery，Platform 不伪造 readiness | 已完成，公开平台另起后续阶段 |
@@ -665,20 +662,9 @@ ADR-018 是阶段一规范裁决，Codex 子树 seam 只由 Patch Map 分类。�
 10. legacy Terminal 路径把 Workspace 级终端会话强制挂到 `updated_at` 最新 Run；同一 Workspace
     存在多个 Task 或 fork 时会把终端输出投影到错误会话。生产 `/web` 尚未使用该能力，不应为其
     新建 Run selector；应在 legacy App 退出后删除未使用的 route、session schema 和事件投影。
-    同一路径的 `/profile/usage` 又混用本地 `run_events` 近似值与 official account usage，并把
-    Turn 数标成 Agent Run；它应随旧 App 删除，不能演化为另一套 usage owner。
-12. `browser_workspace_preferences` 只服务旧 App，却继续持久化 untyped settings、未实际应用的
+11. `browser_workspace_preferences` 只服务旧 App，却继续持久化 untyped settings、未实际应用的
     Runtime 参数和由 Terminal 自动执行的 worktree setup script；这些字段没有当前 Workspace/Runner
     lifecycle owner，不能作为未来初始化或 Runtime 配置合同保留。
-13. `/profile/prompts` 只服务旧 App，在 Platform 内自建 project/global 目录、扫描、frontmatter
-    parser 和 move lifecycle；latest official Runtime 不发现这些目录，当前原生扩展面是 cwd-scoped
-    Skills/Plugins，因此该 API 写入的文件不是可用 Runtime capability。
-14. `/profile/approval-rules` 没有绑定 exact pending approval、Item、版本或 requested Profile，
-    却接受 Browser 自报命令前缀并永久写 Profile allow rule；latest official 已让 approval 请求携带
-    `proposedExecpolicyAmendment` 并以 typed decision 原路响应，因此该文件写入是额外授权旁路。
-15. `/profile/files/{agents|config}` 把 Profile 指令和 Runtime 配置折叠为同一个 whole-file writer；
-    config 分支直接 rename 文件后才做 `config/read` 探测，没有使用 official config write 的
-    expected-version CAS/reload，因此可与 Provider/Agent 等合法配置写并发互相覆盖。
 
 ## 7. 当前阶段裁决
 

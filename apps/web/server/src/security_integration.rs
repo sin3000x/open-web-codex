@@ -363,52 +363,40 @@ async fn task_creation_binds_only_an_authorized_project_workspace() {
         Some(String::from_utf8_lossy(shared_bytes).as_ref())
     );
 
-    let task_file_api = app
-        .clone()
-        .oneshot(authenticated(
-            "GET",
-            &format!("/api/tasks/{second_task_id}/files"),
-            token,
-        ))
-        .await;
-    assert_eq!(task_file_api.unwrap().status(), StatusCode::NOT_FOUND);
-
-    for retired_route in [
-        "/api/agent-definitions",
-        "/api/agent-definition-resources",
-        "/api/capability-packages",
-        "/api/supervisor-definitions",
-        "/api/supervisor-instruction-policies",
-        "/api/supervisor-policies",
+    for (method, path) in [
+        ("GET", &format!("/api/tasks/{second_task_id}/files")[..]),
+        ("GET", "/api/agent-definitions"),
+        ("GET", "/api/agent-definition-resources"),
+        ("GET", "/api/capability-packages"),
+        ("GET", "/api/supervisor-definitions"),
+        ("GET", "/api/supervisor-instruction-policies"),
+        ("GET", "/api/supervisor-policies"),
+        ("POST", "/api/catalog/drafts"),
+        (
+            "POST",
+            &format!("/api/workspaces/{workspace_id}/python-capabilities/validate"),
+        ),
+        ("POST", &format!("/api/runs/{}/generate", Uuid::now_v7())),
+        ("GET", "/api/profile/usage"),
+        ("GET", "/api/profile/prompts"),
+        ("POST", "/api/profile/prompts/move"),
+        ("POST", "/api/profile/approval-rules"),
     ] {
         let response = app
             .clone()
-            .oneshot(authenticated("GET", retired_route, token))
+            .oneshot(authenticated(method, path, token))
             .await
-            .expect("retired catalog route response");
-        assert_eq!(
-            response.status(),
-            StatusCode::NOT_FOUND,
-            "retired route remains: {retired_route}"
-        );
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
     }
-    let retired_python_route =
-        format!("/api/workspaces/{workspace_id}/python-capabilities/validate");
-    for retired_route in [
-        "/api/catalog/drafts",
-        retired_python_route.as_str(),
-        &format!("/api/runs/{}/generate", Uuid::now_v7()),
-    ] {
+    for kind in ["agents", "config"] {
+        let path = format!("/api/profile/files/{kind}");
         let response = app
             .clone()
-            .oneshot(authenticated_json("POST", retired_route, token, json!({})))
+            .oneshot(authenticated("PUT", &path, token))
             .await
-            .expect("retired authoring route response");
-        assert_eq!(
-            response.status(),
-            StatusCode::NOT_FOUND,
-            "retired route remains: {retired_route}"
-        );
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED, "{path}");
     }
 
     let boundary = "slice2-workspace-upload";
