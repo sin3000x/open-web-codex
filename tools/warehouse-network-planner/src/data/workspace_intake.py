@@ -43,7 +43,8 @@ MAX_XLSX_COLUMNS = 256
 MAX_NORMALIZE_ROWS = 1_000_000
 MAX_INSPECTION_FILES = 64
 MAX_INSPECTION_UNITS = 128
-MAX_INSPECTION_BYTES = 512 * 1024
+# Limit the whole inline result, leaving Runtime framing outside the budget.
+MAX_INSPECTION_BYTES = 64 * 1024
 EXCLUDED_DIRS = {
     ".git",
     "node_modules",

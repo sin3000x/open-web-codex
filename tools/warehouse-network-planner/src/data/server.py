@@ -320,12 +320,7 @@ def inspect_workspace_sources(
         raise ProviderContractError("prepared_input_not_raw_source")
     inspected = _inspect_workspace_sources(relative_paths, ctx)
     if isinstance(inspected, DataInspectionSelectionRequired):
-        summary = inspected.summary
-        result = DataInspectionToolResult(root=inspected)
-        return CallToolResult(
-            content=[TextContent(type="text", text=summary)],
-            structuredContent=result.model_dump(mode="json", by_alias=True),
-        )
+        return _inspection_response(inspected)
     profile = inspected
     derived_country, country_warnings = _derive_inspected_country(profile, country)
     content_sha256, source_count = source_inspection_identity(root, relative_paths)
@@ -339,8 +334,8 @@ def inspect_workspace_sources(
         "source units. Select the units required for the planning goal; partial or "
         "ambiguous role assessments are not global blockers."
     )
-    result = DataInspectionToolResult(
-        root=DataInspectionInspected(
+    return _inspection_response(
+        DataInspectionInspected(
             outcome="inspected",
             schemaVersion="workspace_source_profile.v3",
             summary=summary,
@@ -355,9 +350,29 @@ def inspect_workspace_sources(
             warnings_truncated=len(country_warnings) > 64,
         )
     )
+
+
+def _inspection_response(
+    outcome: DataInspectionInspected | DataInspectionSelectionRequired,
+) -> CallToolResult:
+    payload = outcome.model_dump(mode="json", by_alias=True)
+    if isinstance(outcome, DataInspectionInspected):
+        size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
+        if size > _workspace_intake.MAX_INSPECTION_BYTES:
+            outcome = _oversized_inspection(outcome.source_profile, size)
+            payload = outcome.model_dump(mode="json", by_alias=True)
     return CallToolResult(
-        content=[TextContent(type="text", text=summary)],
-        structuredContent=result.model_dump(mode="json", by_alias=True),
+        content=[TextContent(type="text", text=outcome.summary)],
+        structuredContent=payload,
+    )
+
+
+def _oversized_inspection(profile: dict[str, Any], size: int) -> DataInspectionSelectionRequired:
+    return _selection_required_result(
+        summary="Select fewer Workspace sources; the bounded inspection profile is too large.",
+        observed=InspectionLimitCounts(
+            files=profile["source_count"], units=profile["unit_count"], bytes=size
+        ),
     )
 
 
@@ -498,12 +513,7 @@ def _inspect_workspace_sources(
     }
     profile_bytes = len(json.dumps(profile, ensure_ascii=False, separators=(",", ":")).encode())
     if profile_bytes > _workspace_intake.MAX_INSPECTION_BYTES:
-        return _selection_required_result(
-            summary="Select fewer Workspace sources; the bounded inspection profile is too large.",
-            observed=InspectionLimitCounts(
-                files=len(sources), units=unit_count, bytes=profile_bytes
-            ),
-        )
+        return _oversized_inspection(profile, profile_bytes)
     return profile
 
 

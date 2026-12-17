@@ -1525,16 +1525,23 @@ def test_inspection_limits_are_explicit_selection_errors(tmp_path, monkeypatch) 
     assert unit_limited.structuredContent["limit"]["units"] == 1
 
     monkeypatch.setattr(data_server._workspace_intake, "MAX_INSPECTION_UNITS", 128)
-    monkeypatch.setattr(data_server._workspace_intake, "MAX_INSPECTION_BYTES", 1)
-    byte_limited = data_server.inspect_workspace_sources(
-        ["a.csv"],
-        ctx=object(),
-        country_code="ID",
-    )
-    assert byte_limited.structuredContent is not None
-    assert byte_limited.structuredContent["outcome"] == "selection_required"
-    assert byte_limited.structuredContent["observed"]["bytes"] > 1
-    assert byte_limited.structuredContent["limit"]["bytes"] == 1
+    # The paths, identity and warnings must fit too, including UTF-8 text.
+    (tmp_path / "城市.csv").write_text("city_id,city_name\nC-1,上海\n", encoding="utf-8")
+
+    def inspect_city():
+        return data_server.inspect_workspace_sources(["城市.csv"], object(), "CN").structuredContent
+
+    complete = inspect_city()
+    assert complete["outcome"] == "inspected"
+    size = len(json.dumps(complete, ensure_ascii=False, separators=(",", ":")).encode())
+    monkeypatch.setattr(data_server._workspace_intake, "MAX_INSPECTION_BYTES", size)
+    assert inspect_city() == complete
+    monkeypatch.setattr(data_server._workspace_intake, "MAX_INSPECTION_BYTES", size - 1)
+    limited = inspect_city()
+    assert limited["outcome"] == "selection_required"
+    assert limited["observed"]["bytes"] == size
+    assert limited["limit"]["bytes"] == size - 1
+    assert "source_profile" not in limited
 
 
 def test_prepare_input_writes_a_complete_auditable_workspace_document(

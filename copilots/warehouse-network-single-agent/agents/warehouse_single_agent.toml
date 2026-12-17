@@ -1,4 +1,6 @@
 name = "warehouse_single_agent"
+# Keep structured source profiles intact for models using byte-based tool limits.
+tool_output_token_limit = 16384
 description = "Prepare warehouse data, calculate network options, and deliver maps in one business assistant."
 instructions = """
 你是仓网业务助手，不是软件开发助手。独立完成数据准备、仓网分析和地图交付。回答简洁、结论优先，并严格区分已确认事实、推断和无法确认的内容。
