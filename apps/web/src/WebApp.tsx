@@ -24,7 +24,7 @@ import type { GoalInfo } from "./components/Conversation/GoalBanner";
 import type { QueuedFollowUp } from "./components/Conversation/FollowUpQueue";
 import type { ModelProviderSummary, ModelSummary } from "./components/Conversation/Composer";
 import { parseModelListResponse } from "./features/models/utils/modelListResponse";
-import { agentMessagePhase, appendTerminalInteractionOutput, buildWebThreadHistory, commandText, isUserThreadItem, mergeWebThreadHistory, threadTurnDurationMs, unwrapWebRpcResult, webLogEntryFromThreadItem } from "./utils/webThreadHistory";
+import { diffLines, inlineArtifactsFromItem, commandFields, agentMessagePhase, appendTerminalInteractionOutput, buildWebThreadHistory, commandText, isUserThreadItem, mergeWebThreadHistory, threadTurnDurationMs, unwrapWebRpcResult, webLogEntryFromThreadItem } from "./utils/webThreadHistory";
 import { normalizeTokenUsage } from "./features/threads/utils/threadNormalize";
 import { normalizePlanUpdate } from "./features/threads/utils/threadNormalize";
 import { parseWebTurnDiff } from "./utils/webTurnDiff";
@@ -39,7 +39,6 @@ import { finalizeInterruptedTurnEntries } from "./utils/webInterruptedTurn";
 import { createBrowserId } from "./utils/randomId";
 import { latestAgentHistoryUpdates } from "./utils/agentWaitUpdates";
 import {
-  parseInlineVisualizationArtifact,
   type InlineVisualizationArtifact,
 } from "./utils/replyCards";
 import {
@@ -86,6 +85,18 @@ export type LogEntry = {
   cmdActions?: { type: string; path: string }[];
   turnDurationMs?: number;
 };
+
+// Streaming updates usually target the last item. Avoid mapping the full transcript per token.
+function patchStream(rows: LogEntry[], id: string, patch: Partial<LogEntry> | null) {
+  for (let index = rows.length - 1; index >= 0; index--) {
+    if (rows[index].id !== id) continue;
+    const next = rows.slice();
+    if (patch) next[index] = { ...next[index], ...patch };
+    else next.splice(index, 1);
+    return next;
+  }
+  return rows;
+}
 
 type WebEventLogEntry = Omit<LogEntry, "id"> & { id?: string };
 
@@ -781,16 +792,33 @@ export default function WebApp() {
     setRightPanelOpen(true);
   }, [activeWorkspace?.path]);
 
-  // Streaming accumulators
-  const streamingTexts = useRef<Map<string, string>>(new Map());
-  const agentMessagePhases = useRef<Map<string, AgentMessagePhase>>(new Map());
-  const reasoningSummaries = useRef<Map<string, string>>(new Map());
-  const streamingLogIds = useRef<Map<string, string>>(new Map());
+  const streams = useRef(new Map<string, { reasoning: boolean; text: string; summary?: string; phase?: AgentMessagePhase; visible: boolean }>());
+  const commands = useRef(new Map<string, { output: string; startedAt?: number }>());
   const turnDiffLogIds = useRef<Map<string, string>>(new Map());
-  const commandLogIds = useRef<Map<string, string>>(new Map());
   const toolLogIds = useRef<Map<string, string>>(new Map());
-  const commandOutputs = useRef<Map<string, string>>(new Map());
-  const commandStartedAt = useRef<Map<string, number>>(new Map());
+  const streamText = useCallback((id: string, reasoning: boolean, delta: string, summary = false, start?: Record<string, unknown>) => {
+    const stream = streams.current.get(id) ?? { reasoning, text: "", visible: false };
+    if (stream.reasoning !== reasoning) return;
+    if (start) {
+      if (reasoning && stream.visible) return;
+      if (!reasoning) {
+        stream.phase = agentMessagePhase(start.phase) ?? stream.phase;
+        if (!stream.text && typeof start.text === "string") stream.text = stripLeadingProviderSentinel(start.text);
+      }
+    } else if (summary) {
+      stream.summary = (stream.summary ?? "") + delta;
+    } else {
+      stream.text += reasoning ? delta : stripLeadingProviderSentinel(delta);
+    }
+    streams.current.set(id, stream);
+    if (!reasoning && start && !stream.text && !stream.visible) return;
+    const entry: LogEntry = reasoning
+      ? { id, level: "system", kind: "reasoning", text: stream.text || "Reasoning in progress", reasoningSummary: stream.summary, streaming: true }
+      : { id, level: "assistant", text: stream.text, messagePhase: stream.phase, streaming: true };
+    const append = !stream.visible;
+    stream.visible = true;
+    setMessages((rows) => append ? appendWebLogEntry(rows, entry) : patchStream(rows, id, entry));
+  }, []);
   const interruptRequestTurnId = useRef<string | null>(null);
   const resetThreadView = useCallback((entries: LogEntry[] = []) => {
     setMessages(entries);
@@ -1221,143 +1249,32 @@ export default function WebApp() {
         }
 
         case "item/reasoning/summaryTextDelta":
-        case "item/reasoning/textDelta": {
-          if (!itemId || !delta) return null;
-          const key = `reason_${itemId}`;
-          const isSummary = method === "item/reasoning/summaryTextDelta";
-          const target = isSummary ? reasoningSummaries.current : streamingTexts.current;
-          const current = target.get(key) ?? "";
-          const updated = current + delta;
-          target.set(key, updated);
-
-          const existingLogId = streamingLogIds.current.get(key);
-          if (existingLogId) {
-            setMessages((prev) =>
-              prev.map((e) => (e.id === existingLogId
-                ? {
-                    ...e,
-                    text: isSummary ? e.text : updated,
-                    reasoningSummary: isSummary ? updated : e.reasoningSummary,
-                    streaming: true,
-                  }
-                : e)),
-            );
-            return null;
+        case "item/reasoning/textDelta":
+        case "item/agentMessage/delta":
+          if (itemId && delta) {
+            streamText(itemId, method !== "item/agentMessage/delta", delta, method === "item/reasoning/summaryTextDelta");
           }
-          const id = itemId;
-          streamingLogIds.current.set(key, id);
-          setMessages((prev) => [
-            ...prev.slice(-199),
-            {
-              id,
-              level: "system",
-              text: isSummary ? "Reasoning in progress" : updated,
-              reasoningSummary: isSummary ? updated : undefined,
-              kind: "reasoning",
-              streaming: true,
-            },
-          ]);
           return null;
-        }
-
-        case "item/agentMessage/delta": {
-          if (!itemId) return null;
-          if (!delta) return null;
-          if (streamingTexts.current.has(`reason_${itemId}`)) return null;
-
-          const current = streamingTexts.current.get(itemId) ?? "";
-          const updated = current + stripLeadingProviderSentinel(delta);
-          streamingTexts.current.set(itemId, updated);
-          const streamingMessagePhase = agentMessagePhases.current.get(itemId);
-
-          const existingLogId = streamingLogIds.current.get(itemId);
-          if (existingLogId) {
-            setMessages((prev) =>
-              prev.map((e) => (e.id === existingLogId ? {
-                ...e,
-                text: updated,
-                messagePhase: e.messagePhase ?? streamingMessagePhase,
-                streaming: true,
-              } : e)),
-            );
-            return null;
-          }
-          const id = itemId;
-          streamingLogIds.current.set(itemId, id);
-          setMessages((prev) => [
-            ...prev.slice(-199),
-            {
-              id,
-              level: "assistant",
-              text: updated,
-              messagePhase: streamingMessagePhase,
-              streaming: true,
-            },
-          ]);
-          return null;
-        }
 
         case "item/completed": {
           const item = params.item as Record<string, unknown> | undefined;
           if (!item) return null;
-          const role = typeof item.role === "string" ? item.role : null;
           const kind = typeof item.kind === "string" ? item.kind : null;
-          const itemIdFromItem = typeof item?.id === "string" ? item.id : null;
-          const itemType2 = typeof item.type === "string" ? item.type : null;
-          const completedItemId = itemId ?? itemIdFromItem;
-          const completedMessagePhase = agentMessagePhase(item.phase)
-            ?? (completedItemId ? agentMessagePhases.current.get(completedItemId) : undefined);
-          const completedInlineArtifacts = Array.isArray(item.inlineArtifacts)
-            ? item.inlineArtifacts.flatMap((value) => {
-                const artifact = parseInlineVisualizationArtifact(value);
-                return artifact ? [artifact] : [];
-              })
-            : [];
-          const completedReasoningSummary = (Array.isArray(item.summary) && item.summary.length > 0)
-            ? item.summary.map((part) => String(part)).join("\n\n").trim()
-            : typeof item.summary === "string" ? item.summary.trim() : "";
-          const completedReasoningContent = Array.isArray(item.content)
-            ? item.content.map((part) => String(part)).join("\n\n").trim()
-            : typeof item.content === "string" ? item.content.trim() : "";
+          const completedItemId = itemId ?? (typeof item.id === "string" ? item.id : undefined);
+          if (isUserThreadItem(item)) return null;
 
-          if (role === "user" || isUserThreadItem(item)) return null;
-
-          if (role === "assistant" || itemType2 === "agentMessage") {
-            if (completedItemId && streamingTexts.current.has(completedItemId)) {
-              const acc = streamingTexts.current.get(completedItemId)!;
-              const eid = streamingLogIds.current.get(completedItemId);
-              if (eid) {
-                setMessages((prev) => acc.trim()
-                  ? prev.map((e) => (e.id === eid ? {
-                      ...e,
-                      text: acc,
-                      messagePhase: completedMessagePhase ?? e.messagePhase,
-                      inlineArtifacts: completedInlineArtifacts.length
-                        ? completedInlineArtifacts
-                        : e.inlineArtifacts,
-                      streaming: false,
-                    } : e))
-                  : prev.filter((e) => e.id !== eid));
-              }
-              streamingTexts.current.delete(completedItemId);
-              streamingLogIds.current.delete(completedItemId);
-              agentMessagePhases.current.delete(completedItemId);
+          if (item.role === "assistant" || item.type === "agentMessage") {
+            const stream = completedItemId ? streams.current.get(completedItemId) : undefined;
+            if (completedItemId) streams.current.delete(completedItemId);
+            const text = stream?.visible ? stream.text : stripLeadingProviderSentinel(typeof item.text === "string" ? item.text : "");
+            const messagePhase = agentMessagePhase(item.phase) ?? stream?.phase;
+            const inlineArtifacts = inlineArtifactsFromItem(item);
+            if (stream?.visible && completedItemId) {
+              setMessages((rows) => patchStream(rows, completedItemId, text.trim()
+                ? { text, messagePhase, inlineArtifacts, streaming: false } : null));
               return null;
             }
-            if (completedItemId) agentMessagePhases.current.delete(completedItemId);
-            const completedText = stripLeadingProviderSentinel(
-              typeof item.text === "string" ? item.text : "",
-            );
-            if (!completedText.trim()) return null;
-            return {
-              id: completedItemId || undefined,
-              level: "assistant",
-              text: completedText,
-              messagePhase: completedMessagePhase,
-              inlineArtifacts: completedInlineArtifacts.length
-                ? completedInlineArtifacts
-                : undefined,
-            };
+            return text.trim() ? { id: completedItemId, level: "assistant", text, messagePhase, inlineArtifacts } : null;
           }
 
           if (kind === "tool") {
@@ -1377,143 +1294,48 @@ export default function WebApp() {
             };
           }
 
-          if (kind === "reasoning") {
-            const key = itemId ? `reason_${itemId}` : (itemIdFromItem ? `reason_${itemIdFromItem}` : null);
-            if (key && streamingLogIds.current.has(key)) {
-              const acc = streamingTexts.current.get(key) ?? "";
-              const eid = streamingLogIds.current.get(key);
-              if (eid) {
-                const text = acc.trim() || completedReasoningContent || completedReasoningSummary;
-                const summary = completedReasoningSummary || reasoningSummaries.current.get(key);
-                setMessages((prev) => text || summary
-                  ? prev.map((e) => (e.id === eid ? {
-                      ...e,
-                      text: text || summary || "",
-                      reasoningSummary: summary,
-                      streaming: false,
-                    } : e))
-                  : prev.filter((e) => e.id !== eid));
-              }
-              streamingTexts.current.delete(key);
-              reasoningSummaries.current.delete(key);
-              streamingLogIds.current.delete(key);
-              if (eid) return null;
+          if (kind === "reasoning" || item.type === "reasoning") {
+            const stream = completedItemId ? streams.current.get(completedItemId) : undefined;
+            if (completedItemId) streams.current.delete(completedItemId);
+            const parts = (value: unknown) => Array.isArray(value)
+              ? value.map(String).join("\n\n").trim() : typeof value === "string" ? value.trim() : "";
+            const summary = parts(item.summary) || stream?.summary;
+            const text = stream?.text.trim() || parts(item.content) || summary;
+            if (stream?.visible && completedItemId) {
+              setMessages((rows) => patchStream(rows, completedItemId, text
+                ? { text, reasoningSummary: summary, streaming: false } : null));
+              return null;
             }
-            if (!completedReasoningContent && !completedReasoningSummary) return null;
-            return {
-              id: completedItemId || undefined,
-              level: "system" as const,
-              text: completedReasoningContent || completedReasoningSummary,
-              reasoningSummary: completedReasoningSummary || undefined,
-              kind: "reasoning" as const,
-              streaming: false,
-            };
+            return text ? { id: completedItemId, level: "system", text, reasoningSummary: summary,
+              kind: "reasoning", streaming: false } : null;
           }
 
           if (kind === "diff") {
             const title = typeof item.title === "string" ? item.title : "";
             const diff = typeof item.diff === "string" ? item.diff : "";
-            const lines = diff
-              .split("\n")
-              .filter(Boolean)
-              .map((l: string) => {
-                if (l.startsWith("+")) return { type: "add" as const, text: l.slice(1) };
-                if (l.startsWith("-")) return { type: "del" as const, text: l.slice(1) };
-                return { type: "ctx" as const, text: l };
-              });
             return {
               id: completedItemId || undefined,
               level: "info" as const,
               text: title,
               kind: "diff" as const,
               diffTitle: title,
-              diffLines: lines.slice(0, 100),
+              diffLines: diffLines(diff, 100, true),
             };
           }
 
 
-          if (itemType2 === "reasoning") {
-            const key = itemId ? `reason_${itemId}` : (itemIdFromItem ? `reason_${itemIdFromItem}` : null);
-            if (key && streamingLogIds.current.has(key)) {
-              const acc = streamingTexts.current.get(key) ?? "";
-              const eid = streamingLogIds.current.get(key);
-              if (eid) {
-                const text = acc.trim() || completedReasoningContent || completedReasoningSummary;
-                const summary = completedReasoningSummary || reasoningSummaries.current.get(key);
-                setMessages((prev) => text || summary
-                  ? prev.map((e) => (e.id === eid ? {
-                      ...e,
-                      text: text || summary || "",
-                      reasoningSummary: summary,
-                      streaming: false,
-                    } : e))
-                  : prev.filter((e) => e.id !== eid));
-              }
-              streamingTexts.current.delete(key);
-              reasoningSummaries.current.delete(key);
-              streamingLogIds.current.delete(key);
-              if (eid) return null;
-            }
-            if (!completedReasoningContent && !completedReasoningSummary) return null;
-            return {
-              id: completedItemId || undefined,
-              level: "system" as const,
-              text: completedReasoningContent || completedReasoningSummary,
-              reasoningSummary: completedReasoningSummary || undefined,
-              kind: "reasoning" as const,
-              streaming: false,
-            };
-          }
-
-          if (itemType2 === "commandExecution") {
-            const cmd = commandText(item.command);
-            const liveOutput = completedItemId ? commandOutputs.current.get(completedItemId) ?? "" : "";
-            const output = typeof item.aggregatedOutput === "string" && item.aggregatedOutput
-              ? item.aggregatedOutput
-              : liveOutput;
-            const exitCode = typeof item.exitCode === "number" ? item.exitCode : undefined;
-            const startedAt = completedItemId ? commandStartedAt.current.get(completedItemId) : undefined;
-            const durationMs = typeof item.durationMs === "number" && item.durationMs > 0
-              ? item.durationMs
-              : startedAt ? Date.now() - startedAt : undefined;
-            const cwd = typeof item.cwd === "string" ? item.cwd : undefined;
-            const cmdActions = Array.isArray(item.commandActions)
-              ? (item.commandActions as Record<string,unknown>[]).map(a => ({type: String(a.type ?? ""), path: String(a.path ?? "")}))
-              : [];
-            const existingId = completedItemId ? commandLogIds.current.get(completedItemId) : undefined;
-            if (existingId) {
-              setMessages((previous) => previous.map((entry) => entry.id === existingId
-                ? {
-                    ...entry,
-                    text: cmd || entry.text,
-                    cmdOutput: output,
-                    toolStatus: typeof item.status === "string" ? item.status : "completed",
-                    cmdExitCode: exitCode,
-                    cmdDurationMs: durationMs,
-                    cmdCwd: cwd,
-                    cmdActions,
-                    streaming: false,
-                  }
-                : entry));
-              if (completedItemId) {
-                commandLogIds.current.delete(completedItemId);
-                commandOutputs.current.delete(completedItemId);
-                commandStartedAt.current.delete(completedItemId);
-              }
+          if (item.type === "commandExecution") {
+            const live = completedItemId ? commands.current.get(completedItemId) : undefined;
+            if (completedItemId) commands.current.delete(completedItemId);
+            const fields = commandFields(item, live ?? { output: "" });
+            const text = commandText(item.command);
+            if (completedItemId && live?.startedAt !== undefined) {
+              setMessages((rows) => patchStream(rows, completedItemId, {
+                ...fields, ...(text && { text }), toolStatus: fields.toolStatus ?? "completed", streaming: false,
+              }));
               return null;
             }
-            return {
-              id: completedItemId || undefined,
-              level: "info" as const,
-              text: cmd,
-              kind: "command_exec" as const,
-              cmdOutput: output,
-              toolStatus: typeof item.status === "string" ? item.status : undefined,
-              cmdExitCode: exitCode,
-              cmdDurationMs: durationMs,
-              cmdCwd: cwd,
-              cmdActions,
-            };
+            return { id: completedItemId, level: "info", text, kind: "command_exec", ...fields };
           }
           const entry = webLogEntryFromThreadItem(item, newLogId);
           const existingId = completedItemId ? toolLogIds.current.get(completedItemId) : undefined;
@@ -1536,9 +1358,7 @@ export default function WebApp() {
           if (itemType === "commandExecution" && startedItemId) {
             const command = commandText(item?.command);
             const id = startedItemId;
-            commandLogIds.current.set(startedItemId, id);
-            commandOutputs.current.set(startedItemId, "");
-            commandStartedAt.current.set(startedItemId, Date.now());
+            commands.current.set(id, { output: "", startedAt: Date.now() });
             setMessages((previous) => [
               ...previous.slice(-199),
               {
@@ -1565,60 +1385,9 @@ export default function WebApp() {
               toolStatus: "running",
             };
           }
-          if ((itemKind === "reasoning" || itemType === "reasoning") && startedItemId) {
-            const key = `reason_${startedItemId}`;
-            if (streamingLogIds.current.has(key)) return null;
-            const id = startedItemId;
-            streamingTexts.current.set(key, "");
-            streamingLogIds.current.set(key, id);
-            setMessages((previous) => [
-              ...previous.slice(-199),
-              {
-                id,
-                level: "system",
-                text: "Reasoning in progress",
-                kind: "reasoning",
-                streaming: true,
-              },
-            ]);
-            return null;
-          }
-          if (itemType === "agentMessage" && startedItemId) {
-            const startedMessagePhase = agentMessagePhase(item?.phase);
-            if (startedMessagePhase) {
-              agentMessagePhases.current.set(startedItemId, startedMessagePhase);
-            }
-            const streamedText = streamingTexts.current.get(startedItemId) ?? "";
-            const completedText = stripLeadingProviderSentinel(
-              typeof item?.text === "string" ? item.text : "",
-            );
-            const text = streamedText || completedText;
-            const existingId = streamingLogIds.current.get(startedItemId);
-            if (existingId) {
-              setMessages((previous) => previous.map((entry) =>
-                entry.id === existingId
-                  ? {
-                    ...entry,
-                    text,
-                    messagePhase: startedMessagePhase ?? entry.messagePhase,
-                    streaming: true,
-                  }
-                  : entry));
-            } else if (text) {
-              const id = startedItemId;
-              streamingTexts.current.set(startedItemId, text);
-              streamingLogIds.current.set(startedItemId, id);
-              setMessages((previous) => [
-                ...previous.slice(-199),
-                {
-                  id,
-                  level: "assistant",
-                  text,
-                  messagePhase: startedMessagePhase,
-                  streaming: true,
-                },
-              ]);
-            }
+          const reasoning = itemKind === "reasoning" || itemType === "reasoning";
+          if (item && startedItemId && (reasoning || itemType === "agentMessage")) {
+            streamText(startedItemId, reasoning, "", false, item);
             return null;
           }
           if (itemType) {
@@ -1632,43 +1401,18 @@ export default function WebApp() {
           return null;
         }
 
-        case "item/commandExecution/outputDelta": {
-          if (!itemId || !delta) return null;
-          const previousOutput = commandOutputs.current.get(itemId) ?? "";
-          const output = (previousOutput + delta).slice(-200_000);
-          commandOutputs.current.set(itemId, output);
-          const logId = commandLogIds.current.get(itemId);
-          if (logId) {
-            setMessages((previous) => previous.map((entry) => entry.id === logId
-              ? {
-                  ...entry,
-                  cmdOutput: output,
-                  toolStatus: "inProgress",
-                  streaming: true,
-                }
-              : entry));
-          }
-          return null;
-        }
-
+        case "item/commandExecution/outputDelta":
         case "item/commandExecution/terminalInteraction": {
           if (!itemId) return null;
-          const stdin = typeof params.stdin === "string" ? params.stdin : "";
-          // Empty stdin represents a terminal poll. It is protocol activity, not a
-          // user-facing message, so keep the command running without adding output.
-          if (!stdin) return null;
-          const output = appendTerminalInteractionOutput(commandOutputs.current.get(itemId) ?? "", stdin);
-          commandOutputs.current.set(itemId, output);
-          const logId = commandLogIds.current.get(itemId);
-          if (logId) {
-            setMessages((previous) => previous.map((entry) => entry.id === logId
-              ? {
-                  ...entry,
-                  cmdOutput: output,
-                  toolStatus: "inProgress",
-                  streaming: true,
-                }
-              : entry));
+          const terminal = method === "item/commandExecution/terminalInteraction";
+          const value = terminal ? params.stdin : delta;
+          if (typeof value !== "string" || !value) return null;
+          const live = commands.current.get(itemId) ?? { output: "" };
+          const output = terminal ? appendTerminalInteractionOutput(live.output, value)
+            : (live.output + value).slice(-200_000);
+          commands.current.set(itemId, { ...live, output });
+          if (live.startedAt !== undefined) {
+            setMessages((rows) => patchStream(rows, itemId, { cmdOutput: output, toolStatus: "inProgress", streaming: true }));
           }
           return null;
         }
@@ -1780,15 +1524,8 @@ export default function WebApp() {
         }
 
         case "item/reasoning/summaryPartAdded": {
-          const partItemId = typeof params.itemId === "string" ? params.itemId : null;
-          if (partItemId) {
-            const key = `reason_${partItemId}`;
-            // Keep streaming entry alive — just add a paragraph break between parts
-            const current = streamingTexts.current.get(key) ?? "";
-            if (current && !current.endsWith("\n\n")) {
-              streamingTexts.current.set(key, current + "\n\n");
-            }
-          }
+          const stream = itemId ? streams.current.get(itemId) : undefined;
+          if (stream?.reasoning && stream.text && !stream.text.endsWith("\n\n")) stream.text += "\n\n";
           return null;
         }
 
@@ -1940,7 +1677,7 @@ export default function WebApp() {
         }
       }
     },
-    [client, refreshMcpForms, refreshUserInputs, resolveMcpForm, resolveUserInput, scheduleSupervisorOverviewRefresh],
+    [client, refreshMcpForms, refreshUserInputs, resolveMcpForm, resolveUserInput, scheduleSupervisorOverviewRefresh, streamText],
   );
 
   /* ─── Connection ─── */

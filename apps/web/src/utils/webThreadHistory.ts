@@ -33,6 +33,29 @@ export function agentMessagePhase(value: unknown): AgentMessagePhase | undefined
   return value === "commentary" || value === "final_answer" ? value : undefined;
 }
 
+export function inlineArtifactsFromItem(item: Record<string, unknown>) {
+  if (!Array.isArray(item.inlineArtifacts)) return undefined;
+  const artifacts = item.inlineArtifacts.flatMap((value) => parseInlineVisualizationArtifact(value) ?? []);
+  return artifacts.length ? artifacts : undefined;
+}
+
+export function commandFields(item: Record<string, unknown>, live?: { output: string; startedAt?: number }) {
+  const duration = typeof item.durationMs === "number" ? item.durationMs : undefined;
+  return {
+    toolStatus: live && typeof item.status === "string" ? item.status : asText(item.status) || undefined,
+    cmdOutput: asText(item.aggregatedOutput) || live?.output,
+    cmdExitCode: typeof item.exitCode === "number" ? item.exitCode : undefined,
+    cmdDurationMs: !live || (duration && duration > 0)
+      ? duration : live.startedAt ? Date.now() - live.startedAt : undefined,
+    cmdCwd: live && typeof item.cwd === "string" ? item.cwd : asText(item.cwd) || undefined,
+    cmdActions: Array.isArray(item.commandActions)
+      ? item.commandActions.map((action) => live
+        ? { type: String(action?.type ?? ""), path: String(action?.path ?? "") }
+        : { type: asText(action?.type), path: asText(action?.path) })
+      : [],
+  };
+}
+
 export function commandText(value: unknown) {
   return Array.isArray(value)
     ? value.map((part) => String(part)).join(" ")
@@ -111,16 +134,16 @@ function dynamicCommand(item: Record<string, unknown>) {
   }
 }
 
-function diffLines(value: string) {
+export function diffLines(value: string, limit = 500, includeHeaders = false) {
   return value
     .split("\n")
-    .filter((line) => line && !line.startsWith("*** "))
+    .filter((line) => line && (includeHeaders || !line.startsWith("*** ")))
+    .slice(0, limit)
     .map((line) => line.startsWith("+")
       ? { type: "add" as const, text: line.slice(1) }
       : line.startsWith("-")
         ? { type: "del" as const, text: line.slice(1) }
-        : { type: "ctx" as const, text: line })
-    .slice(0, 500);
+        : { type: "ctx" as const, text: line });
 }
 
 export function isUserThreadItem(item: Record<string, unknown>): boolean {
@@ -205,17 +228,7 @@ export function webLogEntryFromThreadItem(
       level: "info",
       text: command,
       kind: "command_exec",
-      toolStatus: asText(item.status) || undefined,
-      cmdOutput: asText(item.aggregatedOutput) || undefined,
-      cmdExitCode: typeof item.exitCode === "number" ? item.exitCode : undefined,
-      cmdDurationMs: typeof item.durationMs === "number" ? item.durationMs : undefined,
-      cmdCwd: asText(item.cwd) || undefined,
-      cmdActions: Array.isArray(item.commandActions)
-        ? item.commandActions.map((action) => {
-            const record = action as Record<string, unknown>;
-            return { type: asText(record.type), path: asText(record.path) };
-          })
-        : [],
+      ...commandFields(item),
     };
   }
   if (type === "reasoning") {
@@ -237,18 +250,12 @@ export function webLogEntryFromThreadItem(
   if (type === "userMessage") return text ? { id, level: "user", text } : null;
   if (type === "agentMessage") {
     const cleanText = stripLeadingProviderSentinel(text);
-    const inlineArtifacts = Array.isArray(item.inlineArtifacts)
-      ? item.inlineArtifacts.flatMap((value) => {
-          const artifact = parseInlineVisualizationArtifact(value);
-          return artifact ? [artifact] : [];
-        })
-      : [];
     return cleanText.trim() ? {
       id,
       level: "assistant",
       text: cleanText,
       messagePhase: agentMessagePhase(item.phase),
-      inlineArtifacts: inlineArtifacts.length ? inlineArtifacts : undefined,
+      inlineArtifacts: inlineArtifactsFromItem(item),
     } : null;
   }
   if (type === "platformApproval") {
