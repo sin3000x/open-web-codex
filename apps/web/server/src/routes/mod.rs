@@ -5,7 +5,6 @@ pub mod browser_workspaces;
 pub mod configuration;
 pub mod copilots;
 pub mod events;
-pub mod generation;
 pub mod github;
 pub mod health;
 pub mod me;
@@ -265,10 +264,6 @@ pub fn router(
         .route(
             "/runs/{id}/thread/name",
             axum::routing::put(threads::set_name),
-        )
-        .route(
-            "/runs/{id}/generate",
-            axum::routing::post(generation::generate),
         )
         .route("/runs/{id}/cancel", axum::routing::post(runs::cancel_run))
         .route(

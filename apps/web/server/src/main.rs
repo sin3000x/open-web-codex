@@ -209,7 +209,7 @@ async fn main() -> anyhow::Result<()> {
         "fake" => {
             tracing::info!("starting in fake codex mode");
             (
-                Arc::new(FakeCodexAdapter::new().with_demo_workspace().await),
+                Arc::new(FakeCodexAdapter::new()),
                 Arc::new(InMemoryAuthorizedProviderService::default()),
                 Arc::new(delivery_contracts::DeliveryRegistry::default()),
                 None,

@@ -127,7 +127,7 @@ async fn task_creation_binds_only_an_authorized_project_workspace() {
         GitRuntime::new(GitRuntimeConfig::new(runner_root.path()).with_local_sources())
             .expect("Git runtime"),
     );
-    let adapter = Arc::new(FakeCodexAdapter::new().with_demo_workspace().await);
+    let adapter = Arc::new(FakeCodexAdapter::new());
     let orchestrator = Arc::new(
         RunOrchestrator::new(
             pool.clone(),
@@ -394,7 +394,11 @@ async fn task_creation_binds_only_an_authorized_project_workspace() {
     }
     let retired_python_route =
         format!("/api/workspaces/{workspace_id}/python-capabilities/validate");
-    for retired_route in ["/api/catalog/drafts", retired_python_route.as_str()] {
+    for retired_route in [
+        "/api/catalog/drafts",
+        retired_python_route.as_str(),
+        &format!("/api/runs/{}/generate", Uuid::now_v7()),
+    ] {
         let response = app
             .clone()
             .oneshot(authenticated_json("POST", retired_route, token, json!({})))
@@ -459,7 +463,7 @@ async fn organization_and_profile_authorization_prevent_cross_tenant_access() {
         GitRuntime::new(GitRuntimeConfig::new(runner_root.path()).with_local_sources())
             .expect("Git runtime"),
     );
-    let adapter = Arc::new(FakeCodexAdapter::new().with_demo_workspace().await);
+    let adapter = Arc::new(FakeCodexAdapter::new());
     let orchestrator = Arc::new(
         RunOrchestrator::new(
             pool.clone(),

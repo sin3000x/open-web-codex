@@ -595,7 +595,6 @@ malformed Role 和 Indonesia/Thailand native Workspace exact gate 也在删除�
 | Web UI parity | 历史 `check-main-ui-parity`、Git/UI overlay 和手工 SHA 清单已删除 | 已删除第二 UI truth；当前以类型检查、组件/合同测试、生产构建和真实浏览器验收为准 |
 | Browser Terminal | 生产 `/web` WebApp 不调用 Terminal API；旧 App 路径仍保留 Workspace Terminal UI。Server 打开 Terminal 时按 `run.updated_at DESC` 猜一个最新 Run，并把输出投影到该 Run | E1 legacy 残余；多 Task/fork 时会错配会话，待确认旧 App 退出后原子删除，当前不建设新 selector |
 | Browser local usage | 旧 App 的 `/profile/usage` 同时从 `run_events` 近似重算 token/turn，并在完全空时切换到 official `account/usage`；生产 `/web` 未调用 | E1 legacy 双 owner；随旧 App 删除，不建设第二 usage aggregator；`provider_call_metrics` 独立保留真实观测 |
-| Browser hidden generation | 已认证的 `/runs/{id}/generate` 会在 adapter 中创建一个被 `suppressed_threads` 隐藏的持久 official Thread，手工等待 Turn delta 并 best-effort archive；production 无 caller 的 generic `rpc(method, Value)` 又保留字符串 `start_thread`/`send_user_message`；生产 `/web` 不使用两者，但 direct HTTP generation 仍可触发 | 已证实 legacy 偏离；原子删除进入后续 backlog，不阻断当前仓网链 |
 | Browser remembered approval | 生产 `/web` 不使用 `/profile/approval-rules`；该 route 只凭 Run 授权接收 Browser 自报命令前缀并永久写 Profile `default.rules`，不绑定 pending approval/item/version/Profile | 已证实永久执行授权旁路；后续原子删除，当前仓网链只使用 exact pending approval accept/decline |
 | Browser raw Profile files | 生产 `/web` 不使用 `/profile/files/{agents|config}`；config PUT 直接替换整个 `config.toml`，只在事后调用 `config/read`，绕过 official expected-version CAS 和 reload owner | 已证实配置写旁路；后续整链删除，Workspace `AGENTS.md` 文件面不受影响 |
 | Browser Workspace preferences | 生产 `/web` 不使用 `browser_workspace_preferences`；旧 App 路径仍可存任意 JSON、不会实际应用却回显为 applied 的 Runtime 参数，以及取出后经 Terminal 自动执行的 worktree setup script | E1 legacy 假能力/危险执行残余；与 Terminal/Usage 同片删除，不保留为未来 Workspace 合同 |
@@ -631,7 +630,7 @@ ADR-018 是阶段一规范裁决，Codex 子树 seam 只由 Patch Map 分类。�
 | `B-PROVIDER-OWNER` | 后续 backlog | `apps/web/crates/provider-service/src/secured.rs` 的 `profile_provider_definitions`、`apps/web/crates/platform-store/src/configuration.rs` 的 global default 与 Profile config/Runtime 重复 | 默认选择、已物化 Thread 实际 pair 和 refresh 被不同 owner 覆盖 | 当前 R2 只补 exact 真实 gate 依赖；全量 owner 收敛仅在仓网 gate 证明会选错 Provider/model 时提前 | Profile config/Runtime 拥有定义、未来 Thread default 和 Thread actual pair；Platform 只留密文 Secret 与必要 audit | 已证实，不阻断当前关键链 |
 | `B-THREAD-HISTORY` | 后续 backlog | `codex-adapter/src/real.rs` 的 history mode/隐藏 Thread，`routes/threads.rs` 的 overlay，`WebApp.tsx`/`webThreadHistory.ts` 的 live/history 启发式合并 | 连续同文本消息误去重，Task/Run status 可以冒充 official Thread/Turn 事实 | 全量 Thread/Run/history/lease 轻纠偏是后续 backlog；只有当前 E2E 证明消息投递错乱才同原子修复 | Codex Runtime 拥有 Thread/Turn/Item/history，Platform 只做授权和 exact Item 投影 | 已证实，不阻断当前关键链 |
 | `B-EVENT-BOUND` | 后续 backlog | `apps/web/server/src/event_projection.rs` 和 Browser item renderer 仍按动态 Tool 名/文本猜 command/diff，unknown event 可进对话，多类 payload 无统一限长/retention owner | 事件污染、过大持久化与未授权内容暴露 | 保留 `run_events` sequence/provenance；普通 RunEvent 不广播 private Resource ref；若仓网真实 gate 证明泄密才成为当前安全门 | Platform 只投影 bounded typed Runtime 事实；unknown 不猜内容 | 已证实，当前仅保留泄密负向门 |
-| `B-BROWSER-LEGACY` | 后续 backlog | 生产只有 `browser-entry.ts`→`WebApp`，入口图外的 Browser 源码已删除，但服务端 Terminal/Usage/generation/prompts/preferences/raw Profile writer/记忆 approval routes 仍在 | 继续维护第二 UI/API 表面，其中 generation/规则/整文件写面可创建隐藏 Thread 或绕过 official CAS/approval | 统一收缩已记入 backlog，不再作为仓网前置；只在真实关键链调用到旧入口时前移 | Browser 只保留 WebApp typed surface；Server 路由按 production reachability 原子删除，不建替代子系统 | 已证实，不阻断当前关键链 |
+| `B-BROWSER-LEGACY` | 后续 backlog | 生产只有 `browser-entry.ts`→`WebApp`，入口图外的 Browser 源码已删除，但服务端 Terminal/Usage/prompts/preferences/raw Profile writer/记忆 approval routes 仍在 | 继续维护第二 UI/API 表面，其中规则/整文件写面可绕过 official CAS/approval | 统一收缩已记入 backlog，不再作为仓网前置；只在真实关键链调用到旧入口时前移 | Browser 只保留 WebApp typed surface；Server 路由按 production reachability 原子删除，不建替代子系统 | 已证实，不阻断当前关键链 |
 | `B-PROFILE-AUTH` | 后续 backlog | `apps/web/server/src/main.rs::import_file_backed_codex_auth_if_missing` 在单 Profile 过渡模式可从宿主 home 导入 `auth.json` | 未来多用户身份边界不成立 | 当前单 Profile 不阻断；启用多用户前必须删除宿主默认导入并完成隔离矩阵 | Profile 认证由显式用户/Profile owner 提供，不读服务器操作者 home | 已证实，多用户触发 |
 | `D-CONTROL-PLANE` | 已删除 | migration 55 和 fresh-schema gate 证明 Work State/coordination 十表、Supervisor snapshot/binding/continuation 六表及对应 crate/route/MCP/gate 不存在 | 曾与 Codex context/mailbox/scheduler 形成第二控制面 | 不建替代状态机 | Codex 拥有协作；Platform 仅保留 Agent/Approval/Audit 投影 | 已完成，需继续通过 fresh-schema denial |
 | `D-CATALOG-MANIFEST` | 已删除 | Catalog/Studio/Python publish 生产链与无 owner 表已删；migration 56 删 `profile_capabilities`，ProfileHost 只验证 official initialize 四字段 | 曾在 Codex 原生 Skill/Role/MCP discovery 上叠加发布/安装/本地 manifest truth | 阶段一 built-in 只走 Profile seed + Runtime discovery；公开 Studio/SDK 后移 | Codex 拥有 discovery，Platform 不伪造 readiness | 已完成，公开平台另起后续阶段 |
@@ -668,11 +667,6 @@ ADR-018 是阶段一规范裁决，Codex 子树 seam 只由 Patch Map 分类。�
     新建 Run selector；应在 legacy App 退出后删除未使用的 route、session schema 和事件投影。
     同一路径的 `/profile/usage` 又混用本地 `run_events` 近似值与 official account usage，并把
     Turn 数标成 Agent Run；它应随旧 App 删除，不能演化为另一套 usage owner。
-11. legacy `/runs/{id}/generate` 由 Platform 写死生成提示词，并在 adapter 内创建不会进入正常
-    事件投影的持久 official Thread；`suppressed_threads` 没有终止清理，archive 又只是 best-effort，
-    因而 direct HTTP 可制造隐藏 Thread、吞掉官方事件并累积进程状态。generic adapter
-    `rpc(method, Value)` 同时保留字符串 `start_thread`/`send_user_message`，虽无 production caller，
-    仍会迫使 typed Provider/首消息合同保留旁路。两者都不应继续兼容新的 `thread/start` 合同。
 12. `browser_workspace_preferences` 只服务旧 App，却继续持久化 untyped settings、未实际应用的
     Runtime 参数和由 Terminal 自动执行的 worktree setup script；这些字段没有当前 Workspace/Runner
     lifecycle owner，不能作为未来初始化或 Runtime 配置合同保留。
