@@ -6,12 +6,12 @@ import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 from supply_chain_planner.network.models import (
+    DataQualityIssue,
     DemandCityRecord,
-    NormalizedInputBatch,
     WarehouseRecord,
 )
 from supply_chain_planner.network.optimization_models import (
@@ -49,12 +49,17 @@ class ValidatedBaselineDeliveryInputs:
     baseline_active_ids: frozenset[str]
 
 
-def validate_baseline_delivery_inputs(
-    normalized: NormalizedInputBatch,
-    baseline: BaselineResult,
-) -> ValidatedBaselineDeliveryInputs:
-    """Cross-check one current-network result before rendering a final brief."""
+class DeliveryInput(Protocol):
+    """The validated records used by both prepared files and in-memory batches."""
 
+    demand_cities: list[DemandCityRecord]
+    warehouses: list[WarehouseRecord]
+    issues: list[DataQualityIssue]
+
+
+def _delivery_indexes(
+    normalized: DeliveryInput,
+) -> tuple[dict[str, DemandCityRecord], dict[str, WarehouseRecord]]:
     if any(issue.severity == "error" for issue in normalized.issues):
         raise ValueError("delivery_normalized_input_has_errors")
     demand = _index(
@@ -69,6 +74,16 @@ def validate_baseline_delivery_inputs(
     )
     if not demand or not warehouses:
         raise ValueError("delivery_demand_and_warehouse_required")
+    return demand, warehouses
+
+
+def validate_baseline_delivery_inputs(
+    normalized: DeliveryInput,
+    baseline: BaselineResult,
+) -> ValidatedBaselineDeliveryInputs:
+    """Cross-check one current-network result before rendering a final brief."""
+
+    demand, warehouses = _delivery_indexes(normalized)
     active = _active_ids("baseline", baseline.active_warehouse_ids, warehouses)
     existing = {key for key, item in warehouses.items() if item.is_existing}
     if active != existing:
@@ -88,27 +103,14 @@ def validate_baseline_delivery_inputs(
 
 
 def validate_delivery_inputs(
-    normalized: NormalizedInputBatch,
+    normalized: DeliveryInput,
     before: ComparableNetworkView,
     after: ComparableNetworkView,
     comparison: AssignmentComparison,
 ) -> ValidatedDeliveryInputs:
     """Cross-check any two assignment-bearing results without recomputing them."""
 
-    if any(issue.severity == "error" for issue in normalized.issues):
-        raise ValueError("delivery_normalized_input_has_errors")
-    demand = _index(
-        normalized.demand_cities,
-        lambda item: item.city_id,
-        "delivery_duplicate_demand_city_id",
-    )
-    warehouses = _index(
-        normalized.warehouses,
-        lambda item: item.warehouse_id,
-        "delivery_duplicate_warehouse_id",
-    )
-    if not demand or not warehouses:
-        raise ValueError("delivery_demand_and_warehouse_required")
+    demand, warehouses = _delivery_indexes(normalized)
     if before.input_identity != after.input_identity:
         raise ValueError("delivery_result_input_identity_mismatch")
     before_active = _active_ids("before", before.active_warehouse_ids, warehouses)

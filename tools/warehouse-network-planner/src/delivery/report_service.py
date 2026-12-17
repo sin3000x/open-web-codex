@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import Field
 from supply_chain_planner.delivery.models import (
+    DeliveryInput,
     DeliveryModel,
     ordered_assignment,
     ordered_comparison,
@@ -17,7 +18,6 @@ from supply_chain_planner.delivery.models import (
 )
 from supply_chain_planner.network.models import (
     DemandCityRecord,
-    NormalizedInputBatch,
     WarehouseRecord,
 )
 from supply_chain_planner.network.optimization_models import (
@@ -104,7 +104,7 @@ class NetworkBaselineAssessmentReportBundle(DeliveryModel):
 
 
 def build_network_baseline_assessment_report_bundle(
-    normalized: NormalizedInputBatch,
+    normalized: DeliveryInput,
     baseline: BaselineResult,
     *,
     country_code: str,
@@ -149,7 +149,7 @@ def build_network_baseline_assessment_report_bundle(
 
 
 def build_network_planning_report_bundle(
-    normalized: NormalizedInputBatch,
+    normalized: DeliveryInput,
     before: ComparableNetworkView,
     after: ComparableNetworkView,
     comparison: AssignmentComparison,

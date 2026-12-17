@@ -18,6 +18,7 @@ from supply_chain_planner.network.models import (
     CurrentAssignmentRecord,
     DataQualityIssue,
     DemandCityRecord,
+    NormalizedInputBatch,
     PlanningInputIdentity,
     ProvidedRouteFactRecord,
     RouteQuoteRecord,
@@ -103,6 +104,18 @@ class PreparationRoleCounts(StrictModel):
     route_quote: int = Field(ge=0)
     provided_route_fact: int = Field(ge=0)
 
+    @classmethod
+    def from_records(cls, rows: NormalizedInputBatch | PreparedNetworkResource) -> PreparationRoleCounts:
+        existing = sum(item.is_existing for item in rows.warehouses)
+        return cls(
+            demand=len(rows.demand_cities),
+            existing_warehouse=existing,
+            candidate_warehouse=len(rows.warehouses) - existing,
+            current_assignment=len(rows.current_assignments),
+            route_quote=len(rows.route_quotes),
+            provided_route_fact=len(rows.provided_route_facts),
+        )
+
 
 class PreparedSourceSelection(SourceSelection):
     """Resolved v2 provenance for one selected raw source unit."""
@@ -176,15 +189,7 @@ class PreparedNetworkResource(StrictModel):
             raise ValueError("prepared_issue_count_bounded_length_mismatch")
         if self.issues_truncated != (self.issue_count > 64):
             raise ValueError("prepared_issue_count_truncation_mismatch")
-        actual = PreparationRoleCounts(
-            demand=len(self.demand_cities),
-            existing_warehouse=sum(item.is_existing for item in self.warehouses),
-            candidate_warehouse=sum(not item.is_existing for item in self.warehouses),
-            current_assignment=len(self.current_assignments),
-            route_quote=len(self.route_quotes),
-            provided_route_fact=len(self.provided_route_facts),
-        )
-        if actual != self.role_counts:
+        if PreparationRoleCounts.from_records(self) != self.role_counts:
             raise ValueError("prepared_role_counts_mismatch")
         return self
 

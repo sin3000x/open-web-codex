@@ -38,7 +38,6 @@ from supply_chain_planner.delivery.report_service import (
     render_network_planning_report_markdown,
 )
 from supply_chain_planner.network.models import (
-    NormalizedInputBatch,
     PlanningInputIdentity,
 )
 from supply_chain_planner.network.optimization_models import (
@@ -161,7 +160,6 @@ def _load_final_delivery_inputs(
     ctx: Context,
 ) -> tuple[
     PreparedNetworkResource,
-    NormalizedInputBatch,
     ComparableNetworkView,
     ComparableNetworkView,
     AssignmentComparison,
@@ -183,15 +181,7 @@ def _load_final_delivery_inputs(
         require_matching_input(input_identity, after_view.input_identity)
     except ValueError as error:
         raise McpResourceContractError("delivery_input_identity_mismatch") from error
-    normalized = NormalizedInputBatch(
-        demand_cities=prepared.demand_cities,
-        warehouses=prepared.warehouses,
-        current_assignments=prepared.current_assignments,
-        route_quotes=prepared.route_quotes,
-        provided_route_facts=prepared.provided_route_facts,
-        issues=prepared.issues,
-    )
-    return prepared, normalized, before_view, after_view, plan_comparison.comparison
+    return prepared, before_view, after_view, plan_comparison.comparison
 
 
 def _write_final_delivery_markdown(
@@ -251,14 +241,6 @@ def prepare_network_distribution_map(
 ) -> CallToolResult:
     """Publish raw GeoJSON facts for a separately authored map presentation."""
     prepared, input_identity = _load_ready_network(prepared_input_relative_path, ctx)
-    normalized = NormalizedInputBatch(
-        demand_cities=prepared.demand_cities,
-        warehouses=prepared.warehouses,
-        current_assignments=prepared.current_assignments,
-        route_quotes=prepared.route_quotes,
-        provided_route_facts=prepared.provided_route_facts,
-        issues=prepared.issues,
-    )
     baseline = (
         _runtime().load_model(baseline_ref, "network_baseline.v2", BaselineResult)
         if baseline_ref is not None
@@ -270,7 +252,7 @@ def prepare_network_distribution_map(
         except ValueError as error:
             raise McpResourceContractError("map_input_identity_mismatch") from error
     geojson = build_network_distribution_geojson(
-        normalized,
+        prepared,
         include_candidates=include_candidates,
         baseline=baseline,
     )
@@ -307,12 +289,12 @@ def prepare_network_comparison_map(
     ctx: Context,
 ) -> CallToolResult:
     """Publish raw before-versus-after GeoJSON for a separately authored map."""
-    _prepared, normalized, before, after, comparison = _load_final_delivery_inputs(
+    prepared, before, after, comparison = _load_final_delivery_inputs(
         plan_comparison_ref,
         ctx,
     )
     geojson = build_network_comparison_geojson(
-        normalized,
+        prepared,
         before,
         after,
         comparison,
@@ -350,16 +332,8 @@ def prepare_network_coverage_map(
         require_matching_input(input_identity, result_identity)
     except ValueError as error:
         raise McpResourceContractError("coverage_map_input_identity_mismatch") from error
-    normalized = NormalizedInputBatch(
-        demand_cities=prepared.demand_cities,
-        warehouses=prepared.warehouses,
-        current_assignments=prepared.current_assignments,
-        route_quotes=prepared.route_quotes,
-        provided_route_facts=prepared.provided_route_facts,
-        issues=prepared.issues,
-    )
     geojson = build_network_coverage_geojson(
-        normalized,
+        prepared,
         assignment,
         active_ids,
         result_label=result_label,
@@ -404,14 +378,6 @@ def publish_network_planning_report(
             report_input.prepared_input_relative_path,
             ctx,
         )
-        normalized = NormalizedInputBatch(
-            demand_cities=prepared.demand_cities,
-            warehouses=prepared.warehouses,
-            current_assignments=prepared.current_assignments,
-            route_quotes=prepared.route_quotes,
-            provided_route_facts=prepared.provided_route_facts,
-            issues=prepared.issues,
-        )
         baseline = _runtime().load_model(
             report_input.baseline_ref,
             "network_baseline.v2",
@@ -422,18 +388,18 @@ def publish_network_planning_report(
         except ValueError as error:
             raise McpResourceContractError("report_input_identity_mismatch") from error
         bundle = build_network_baseline_assessment_report_bundle(
-            normalized,
+            prepared,
             baseline,
             country_code=prepared.country_code,
         )
         markdown = render_network_baseline_assessment_markdown(bundle)
     else:
-        prepared, normalized, before, after, comparison = _load_final_delivery_inputs(
+        prepared, before, after, comparison = _load_final_delivery_inputs(
             report_input.plan_comparison_ref,
             ctx,
         )
         bundle = build_network_planning_report_bundle(
-            normalized,
+            prepared,
             before,
             after,
             comparison,

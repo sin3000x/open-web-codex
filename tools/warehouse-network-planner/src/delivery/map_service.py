@@ -8,13 +8,13 @@ from typing import Literal
 
 from pydantic import Field
 from supply_chain_planner.delivery.models import (
+    DeliveryInput,
     DeliveryModel,
     validate_baseline_delivery_inputs,
     validate_delivery_inputs,
 )
 from supply_chain_planner.network.models import (
     DemandCityRecord,
-    NormalizedInputBatch,
     WarehouseRecord,
 )
 from supply_chain_planner.network.optimization_models import (
@@ -157,7 +157,7 @@ class NetworkCoverageGeoJson(DeliveryModel):
 
 
 def build_network_distribution_geojson(
-    normalized: NormalizedInputBatch,
+    normalized: DeliveryInput,
     *,
     include_candidates: bool,
     baseline: BaselineResult | None = None,
@@ -234,7 +234,7 @@ def build_network_distribution_geojson(
 
 
 def build_network_comparison_geojson(
-    normalized: NormalizedInputBatch,
+    normalized: DeliveryInput,
     before: ComparableNetworkView,
     after: ComparableNetworkView,
     comparison: AssignmentComparison,
@@ -342,7 +342,7 @@ def build_network_comparison_geojson(
 
 
 def build_network_coverage_geojson(
-    normalized: NormalizedInputBatch,
+    normalized: DeliveryInput,
     assignment: AssignmentResult,
     active_warehouse_ids: list[str],
     *,

@@ -204,14 +204,7 @@ def _write_prepared_input(
         prepared_input_relative_path=created.relative_path,
         input_identity=identity,
         state=persisted.state,
-        role_counts=PreparationRoleCounts(
-            demand=len(persisted.demand_cities),
-            existing_warehouse=sum(item.is_existing for item in persisted.warehouses),
-            candidate_warehouse=sum(not item.is_existing for item in persisted.warehouses),
-            current_assignment=len(persisted.current_assignments),
-            route_quote=len(persisted.route_quotes),
-            provided_route_fact=len(persisted.provided_route_facts),
-        ),
+        role_counts=persisted.role_counts,
         warnings=warnings[:64],
         warning_count=warning_count,
         warnings_truncated=persisted.issues_truncated,
@@ -650,16 +643,6 @@ def _mapping_analysis(
     return units
 
 
-def _missing_fields_question(relative_path: str, missing_fields: tuple[str, ...]) -> str:
-    if missing_fields == ("warehouse_type",):
-        return (
-            f"文件 {relative_path} 缺少仓型字段 warehouse_type。请在源数据中补充该列，"
-            "每行使用 center 或 cross_docking，然后再继续。"
-        )
-    fields = ", ".join(missing_fields)
-    return f"文件 {relative_path} 缺少必需字段：{fields}。请补充源数据后再继续。"
-
-
 @mcp.tool(structured_output=True, annotations=WORKSPACE_PREPARATION_TOOL)
 def prepare_network_input(
     inspection_identity: SourceInspectionIdentity,
@@ -843,13 +826,8 @@ def prepare_network_input(
     if state == "needs_input":
         return _needs_input_result(_batch_requirements(normalized_sources, batch))
     try:
-        raw_hashes: dict[str, str] = {}
         prepared_selections: list[PreparedSourceSelection] = []
         for item in resolved:
-            if item.selection.relative_path not in raw_hashes:
-                raw_hashes[item.selection.relative_path] = fresh_snapshot.file_sha256[
-                    item.selection.relative_path
-                ]
             canonical_mappings = sorted(
                 item.decision.mappings,
                 key=lambda mapping: (
@@ -865,7 +843,7 @@ def prepare_network_input(
                     unit_ref=item.selection.unit_ref,
                     role=item.decision.role,
                     mappings=canonical_mappings,
-                    raw_content_sha256=raw_hashes[item.selection.relative_path],
+                    raw_content_sha256=fresh_snapshot.file_sha256[item.selection.relative_path],
                 )
             )
         administrative_provenance = (
@@ -884,14 +862,6 @@ def prepare_network_input(
         prepared_selections,
         key=lambda item: (item.relative_path, item.unit_ref, item.role.value),
     )
-    role_counts = PreparationRoleCounts(
-        demand=len(batch.demand_cities),
-        existing_warehouse=sum(item.is_existing for item in batch.warehouses),
-        candidate_warehouse=sum(not item.is_existing for item in batch.warehouses),
-        current_assignment=len(batch.current_assignments),
-        route_quote=len(batch.route_quotes),
-        provided_route_fact=len(batch.provided_route_facts),
-    )
     payload = PreparedNetworkResource(
         country_code=country,
         state=state,
@@ -903,11 +873,13 @@ def prepare_network_input(
         issue_count=len(batch.issues),
         issues_truncated=len(batch.issues) > 64,
         roles=sorted({item.role for item in prepared_selections}, key=lambda role: role.value),
-        role_counts=role_counts,
-        **{
-            **batch.model_dump(mode="json"),
-            "issues": batch.issues[:64],
-        },
+        role_counts=PreparationRoleCounts.from_records(batch),
+        demand_cities=batch.demand_cities,
+        warehouses=batch.warehouses,
+        current_assignments=batch.current_assignments,
+        route_quotes=batch.route_quotes,
+        provided_route_facts=batch.provided_route_facts,
+        issues=batch.issues[:64],
     )
     if administrative_catalog_relative_path is not None:
         try:
@@ -930,7 +902,7 @@ def prepare_network_input(
             return _needs_input_result(
                 _geography_requirements(
                     normalized_sources,
-                    _batch_from_payload_with_issues(payload, geography.issues),
+                    geography.issues,
                     administrative_catalog_relative_path,
                 )
             )
@@ -1098,12 +1070,12 @@ def _batch_requirements(
 
 
 def _geography_requirements(
-    sources: list[ConfirmedSourceRows],
-    batch: NormalizedInputBatch,
+    sources: list[ConfirmedSourceRows] | list[PreparedSourceSelection],
+    issues: list[DataQualityIssue],
     administrative_path: str,
 ) -> list[DataSourceRequirement]:
     requirements: list[DataSourceRequirement] = []
-    for issue in batch.issues:
+    for issue in issues:
         if issue.severity != "error" or not issue.code.startswith("geography_"):
             continue
         field_name = issue.field_name or ""
@@ -1179,32 +1151,6 @@ def _administrative_requirement(
     )
 
 
-def _batch_from_payload(payload: PreparedNetworkResource) -> NormalizedInputBatch:
-    return NormalizedInputBatch.model_validate(
-        payload.model_dump(
-            include={
-                "demand_cities",
-                "warehouses",
-                "current_assignments",
-                "route_quotes",
-                "provided_route_facts",
-                "issues",
-            }
-        )
-    )
-
-
-def _batch_from_payload_with_issues(
-    payload: PreparedNetworkResource, issues: list[DataQualityIssue]
-) -> NormalizedInputBatch:
-    return NormalizedInputBatch.model_validate(
-        {
-            **_batch_from_payload(payload).model_dump(mode="json"),
-            "issues": issues,
-        }
-    )
-
-
 def _dedupe_requirements(
     requirements: list[DataSourceRequirement],
 ) -> list[DataSourceRequirement]:
@@ -1233,18 +1179,6 @@ def _enrich_prepared_geography(
     expected_administrative_sha256: str | None = None,
 ) -> _GeographyEnrichment:
     country_code = payload.country_code
-    batch = NormalizedInputBatch.model_validate(
-        payload.model_dump(
-            include={
-                "demand_cities",
-                "warehouses",
-                "current_assignments",
-                "route_quotes",
-                "provided_route_facts",
-                "issues",
-            }
-        )
-    )
     try:
         catalog_document, catalog_sha256 = read_json_document_with_sha256(
             _workspace(ctx), administrative_catalog_relative_path
@@ -1273,12 +1207,12 @@ def _enrich_prepared_geography(
     if len(override_map) != len(overrides or []):
         raise ValueError("geography_overrides_must_be_unique")
     demands, warehouses, _candidates, issues = enrich_network_geography(
-        batch.demand_cities,
-        batch.warehouses,
+        payload.demand_cities,
+        payload.warehouses,
         catalog,
         overrides=override_map,
     )
-    combined_issues = [*batch.issues, *issues]
+    combined_issues = [*payload.issues, *issues]
     missing_coordinates = sum(
         item.longitude is None or item.latitude is None
         for item in [*demands, *warehouses]
@@ -1297,13 +1231,6 @@ def _enrich_prepared_geography(
     )
     if state == "needs_input":
         return _GeographyEnrichment(None, summary, combined_issues)
-    prepared_batch = batch.model_copy(
-        update={
-            "demand_cities": demands,
-            "warehouses": warehouses,
-            "issues": combined_issues,
-        }
-    )
     admin_provenance = PreparedAdministrativeCatalog(
         relative_path=administrative_catalog_relative_path,
         content_sha256=catalog_sha256,
@@ -1320,10 +1247,12 @@ def _enrich_prepared_geography(
         role_counts=payload.role_counts,
         issue_count=len(combined_issues),
         issues_truncated=len(combined_issues) > 64,
-        **{
-            **prepared_batch.model_dump(mode="json"),
-            "issues": combined_issues[:64],
-        },
+        demand_cities=demands,
+        warehouses=warehouses,
+        current_assignments=payload.current_assignments,
+        route_quotes=payload.route_quotes,
+        provided_route_facts=payload.provided_route_facts,
+        issues=combined_issues[:64],
     )
     return _GeographyEnrichment(prepared_payload, summary, combined_issues)
 
@@ -1376,21 +1305,10 @@ def prepare_network_geography(
             [_administrative_requirement(administrative_catalog_relative_path, error)]
         )
     if geography.prepared is None:
-        pseudo_sources = [
-            ConfirmedSourceRows(
-                role=selection.role,
-                rows=[],
-                mappings=[],
-                relative_path=selection.relative_path,
-                unit_ref=selection.unit_ref,
-                selection_key=f"prepared:{index}",
-            )
-            for index, selection in enumerate(payload.source_selections)
-        ]
         return _needs_input_result(
             _geography_requirements(
-                pseudo_sources,
-                _batch_from_payload_with_issues(payload, geography.issues),
+                payload.source_selections,
+                geography.issues,
                 administrative_catalog_relative_path,
             )
         )
