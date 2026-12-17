@@ -19,4 +19,5 @@ sqlx.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+toml_edit.workspace = true
 open-web-codex-platform-store = { path = "../platform-store" }

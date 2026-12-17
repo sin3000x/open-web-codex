@@ -148,34 +148,29 @@ async fn switches_and_refreshes_isolated_provider_catalogs() {
     assert!(!serde_json::to_string(&second)
         .expect("serialize second catalog")
         .contains(second_secret));
-    let first_provider = second
-        .data
-        .iter()
-        .find(|provider| provider.id == "provider-one")
-        .expect("first Provider remains in catalog");
-    let second_provider = second
-        .data
-        .iter()
-        .find(|provider| provider.id == "provider-two")
-        .expect("second Provider in catalog");
-    assert_eq!(first_provider.models[0].model_id, "provider-one-model");
-    assert_eq!(second_provider.models[0].model_id, "provider-two-model");
+    let refreshed = second.data.iter().find(|p| p.id == "provider-two").unwrap();
+    assert_eq!(refreshed.models[0].model_id, "provider-two-model");
 
+    // modelProvider/list supplies Provider metadata only. Check the actual
+    // per-Provider model arrays after both refresh and selection.
+    let check_models = || {
+        let text = std::fs::read_to_string(home.join("config.toml")).unwrap();
+        let config: serde_json::Value = toml_edit::de::from_str(&text).expect("valid config");
+        for id in ["provider-one", "provider-two"] {
+            let models = config["model_providers"][id]["models"].as_array().unwrap();
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0]["model_id"], format!("{id}-model"));
+        }
+    };
+    assert!(second.data.iter().any(|p| p.id == "provider-one"));
+    check_models();
     let selected = service
         .select("provider-one")
         .await
         .expect("select first Provider again");
     assert_eq!(selected.current_provider_id, "provider-one");
-    assert_eq!(
-        selected
-            .data
-            .iter()
-            .find(|provider| provider.id == "provider-two")
-            .expect("second Provider remains after switch")
-            .models[0]
-            .model_id,
-        "provider-two-model"
-    );
+    assert!(selected.data.iter().any(|p| p.id == "provider-two"));
+    check_models();
 
     host.shutdown().await.expect("shutdown Profile Host");
     drop(host);

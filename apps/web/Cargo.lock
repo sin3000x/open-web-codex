@@ -1770,6 +1770,7 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "toml_edit",
  "url",
  "uuid",
 ]
