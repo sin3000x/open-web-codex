@@ -13,8 +13,9 @@ use tokio::sync::RwLock;
 
 use crate::{
     AdapterError, AuthorizedWorkspace, CanceledProfileLogin, CodexAdapter, HealthStatus,
-    ProfileLoginStatus, ProfileMutation, ProfileQuery, ReviewTarget, RuntimeThreadIdentity,
-    RuntimeThreadIdentitySidecar, StartedProfileLogin, StartedThread, TurnOptions,
+    ProfileLoginStatus, ProfileMutation, ProfileQuery, ReviewTarget, RuntimeEvent,
+    RuntimeThreadIdentity, RuntimeThreadIdentitySidecar, StartedProfileLogin, StartedThread,
+    TurnOptions,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1372,7 +1373,10 @@ impl CodexAdapter for RealCodexAdapter {
             .map_err(Into::into)
     }
 
-    async fn subscribe_events(&self, sender: UnboundedSender<Vec<u8>>) -> Result<(), AdapterError> {
+    async fn subscribe_events(
+        &self,
+        sender: UnboundedSender<RuntimeEvent>,
+    ) -> Result<(), AdapterError> {
         let mut receiver = self.host.subscribe();
         loop {
             match receiver.recv().await {
@@ -1409,25 +1413,23 @@ impl CodexAdapter for RealCodexAdapter {
                             None => self.workspace_id.clone(),
                         }
                     };
-                    let frame = app_server_event_frame_with_identity(
-                        &workspace_id,
+                    let frame = RuntimeEvent {
+                        workspace_id: workspace_id.parse().ok(),
                         runtime_instance_id,
                         message,
-                        thread_identity.as_ref(),
-                    )?;
+                        thread_identity,
+                    };
                     if sender.send(frame).is_err() {
                         return Ok(());
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(count)) => {
-                    let frame = app_server_event_frame(
-                        &self.workspace_id,
-                        self.host.runtime_instance_id().await,
-                        json!({
-                            "method": "codex/eventLagged",
-                            "params": { "dropped": count },
-                        }),
-                    )?;
+                    let frame = RuntimeEvent {
+                        workspace_id: self.workspace_id.parse().ok(),
+                        runtime_instance_id: self.host.runtime_instance_id().await,
+                        thread_identity: None,
+                        message: json!({"method":"codex/eventLagged","params":{"dropped":count}}),
+                    };
                     if sender.send(frame).is_err() {
                         return Ok(());
                     }
@@ -1829,46 +1831,10 @@ fn codex_bubblewrap_is_unavailable() -> bool {
     })
 }
 
-fn app_server_event_frame(
-    workspace_id: &str,
-    runtime_instance_id: uuid::Uuid,
-    message: Value,
-) -> Result<Vec<u8>, AdapterError> {
-    app_server_event_frame_with_identity(workspace_id, runtime_instance_id, message, None)
-}
-
-fn app_server_event_frame_with_identity(
-    workspace_id: &str,
-    runtime_instance_id: uuid::Uuid,
-    message: Value,
-    thread_identity: Option<&RuntimeThreadIdentitySidecar>,
-) -> Result<Vec<u8>, AdapterError> {
-    let mut params = json!({
-        "workspace_id": workspace_id,
-        "runtime_instance_id": runtime_instance_id,
-        "message": message,
-    });
-    if let Some(thread_identity) = thread_identity {
-        params["thread_identity"] = serde_json::to_value(thread_identity).map_err(|error| {
-            AdapterError::Internal(format!("failed to encode Thread identity: {error}"))
-        })?;
-    }
-    let envelope = json!({
-        "method": "app-server-event",
-        "params": params,
-    });
-    let mut frame = b"data: ".to_vec();
-    serde_json::to_writer(&mut frame, &envelope)
-        .map_err(|error| AdapterError::Internal(format!("failed to encode event: {error}")))?;
-    frame.extend_from_slice(b"\n\n");
-    Ok(frame)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        agent_core_batch_write_params, app_server_event_frame,
-        app_server_event_frame_with_identity, cached_thread_identity_sidecar,
+        agent_core_batch_write_params, cached_thread_identity_sidecar,
         codex_bubblewrap_is_unavailable, codex_sandbox_disabled_by_environment,
         is_authorized_workspace_root, login_completion, message_parent_thread_id,
         message_thread_id, parse_runtime_thread_identity, resolve_root_skill_selections,
@@ -1876,7 +1842,7 @@ mod tests {
         turn_sandbox_policy, RealCodexAdapter, RootExecutionConfig, ThreadSkillConfig,
     };
     use crate::{AdapterError, RuntimeThreadIdentity, RuntimeThreadIdentitySidecar};
-    use serde_json::{json, Value};
+    use serde_json::json;
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -2012,60 +1978,6 @@ mod tests {
             runner_root,
             Path::new("/outside/workspace-1")
         ));
-    }
-
-    #[test]
-    fn wraps_native_notifications_in_the_existing_internal_event_envelope() {
-        let frame = app_server_event_frame(
-            "workspace-1",
-            uuid::Uuid::nil(),
-            json!({
-                "method": "thread/started",
-                "params": { "thread": { "id": "thread-1" } },
-            }),
-        )
-        .expect("event frame");
-        let payload = frame
-            .strip_prefix(b"data: ")
-            .and_then(|value| value.strip_suffix(b"\n\n"))
-            .expect("SSE data frame");
-        let value: Value = serde_json::from_slice(payload).expect("valid event JSON");
-
-        assert_eq!(value["params"]["workspace_id"], "workspace-1");
-        assert_eq!(value["params"]["message"]["method"], "thread/started");
-    }
-
-    #[test]
-    fn wraps_runtime_identity_as_internal_sidecar_without_mutating_message() {
-        let message = json!({
-            "method": "item/completed",
-            "params": {"threadId": "child-thread", "itemId": "item-1"}
-        });
-        let identity = RuntimeThreadIdentitySidecar::Resolved(RuntimeThreadIdentity {
-            thread_id: "child-thread".to_string(),
-            parent_thread_id: "root-thread".to_string(),
-            source_kind: "thread_spawn".to_string(),
-            agent_path: Some("/root/network".to_string()),
-            agent_nickname: Some("Network".to_string()),
-            agent_role: Some("network_agent".to_string()),
-        });
-        let frame = app_server_event_frame_with_identity(
-            "workspace-1",
-            uuid::Uuid::nil(),
-            message.clone(),
-            Some(&identity),
-        )
-        .expect("event frame");
-        let payload = frame
-            .strip_prefix(b"data: ")
-            .and_then(|value| value.strip_suffix(b"\n\n"))
-            .expect("SSE data frame");
-        let value: Value = serde_json::from_slice(payload).expect("valid event JSON");
-        assert_eq!(value["params"]["message"], message);
-        assert_eq!(
-            value["params"]["thread_identity"]["Resolved"]["thread_id"],
-            "child-thread"
-        );
     }
 
     #[test]

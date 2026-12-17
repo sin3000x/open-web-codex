@@ -1057,35 +1057,28 @@ async fn organization_and_profile_authorization_prevent_cross_tenant_access() {
     assert_eq!(child_generic["source"]["kind"], "agent");
     assert_eq!(child_generic["source"]["displayTitle"], "Agent");
     assert!(!child_generic.to_string().contains("ResourceRef"));
-    let early_child_frame = format!(
-        "data: {}\n\n",
-        json!({
-            "method": "app-server-event",
+    let early_child_frame = json!({
+        "workspace_id": workspace_id,
+        "message": {
+            "method": "platform/approvalRequested",
             "params": {
-                "workspace_id": workspace_id,
-                "message": {
-                    "method": "platform/approvalRequested",
-                    "params": {
-                        "approvalId": child_command_approval_id,
-                        "threadId": "approval-child-thread",
-                        "turnId": "child-turn-1",
-                        "itemId": "child-item-1",
-                        "requestMethod": "item/commandExecution/requestApproval",
-                        "requestParams": {
-                            "threadId": "approval-child-thread",
-                            "turnId": "child-turn-1",
-                            "itemId": "child-item-1"
-                        }
-                    }
+                "approvalId": child_command_approval_id,
+                "threadId": "approval-child-thread",
+                "turnId": "child-turn-1",
+                "itemId": "child-item-1",
+                "requestMethod": "item/commandExecution/requestApproval",
+                "requestParams": {
+                    "threadId": "approval-child-thread",
+                    "turnId": "child-turn-1",
+                    "itemId": "child-item-1"
                 }
             }
-        })
-    );
-    let early_child_projection =
-        crate::event_projection::persist_frame(early_child_frame.as_bytes(), &pool)
-            .await
-            .unwrap()
-            .expect("early child approval event projection");
+        }
+    });
+    let early_child_projection = crate::event_projection::persist_frame(&early_child_frame, &pool)
+        .await
+        .unwrap()
+        .expect("early child approval event projection");
     assert_eq!(
         early_child_projection.organization_id,
         first_organization_id

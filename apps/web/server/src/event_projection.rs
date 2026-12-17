@@ -1,4 +1,4 @@
-use open_web_codex_adapter::RuntimeThreadIdentitySidecar;
+use open_web_codex_adapter::{RuntimeEvent, RuntimeThreadIdentitySidecar};
 use open_web_codex_git_runtime::GitRuntime;
 use open_web_codex_platform_contracts::{RunEvent, RuntimeAgentActivitySubject};
 use serde_json::{json, Map, Value};
@@ -128,7 +128,7 @@ impl NativeVisualizationMaterializer {
 }
 
 pub async fn persist_frame_with_deliveries(
-    data: &[u8],
+    data: RuntimeEvent,
     db: &PgPool,
     deliveries: &DeliveryRegistry,
     native_visualizations: Option<&NativeVisualizationMaterializer>,
@@ -497,41 +497,37 @@ fn first_token_ms(value: &Value) -> Option<i64> {
 }
 
 fn project_frame_with_deliveries(
-    data: &[u8],
+    frame: RuntimeEvent,
     deliveries: &DeliveryRegistry,
 ) -> Result<Option<ProjectedEvent>, String> {
-    let Some(frame) = internal_frame(data)? else {
-        return Ok(None);
-    };
-    let InternalFrame {
+    let RuntimeEvent {
         workspace_id,
         message,
         thread_identity,
+        ..
     } = frame;
     let runtime_method = message
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
-    let params = message
-        .get("params")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let thread_id = string_field(&params, "threadId")
-        .or_else(|| string_field(&params, "thread_id"))
-        .or_else(|| nested_string_field(&params, "thread", "id"));
+    let Some(params) = message.get("params").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let thread_id = string_field(params, "threadId")
+        .or_else(|| string_field(params, "thread_id"))
+        .or_else(|| nested_string_field(params, "thread", "id"));
     let Some(thread_id) = thread_id else {
         return Ok(None);
     };
     if thread_id.is_empty() || thread_id.len() > 256 {
         return Ok(None);
     }
-    let turn_id = string_field(&params, "turnId")
-        .or_else(|| string_field(&params, "turn_id"))
-        .or_else(|| nested_string_field(&params, "turn", "id"));
+    let turn_id = string_field(params, "turnId")
+        .or_else(|| string_field(params, "turn_id"))
+        .or_else(|| nested_string_field(params, "turn", "id"));
     let item = params.get("item").and_then(Value::as_object);
-    let item_id = string_field(&params, "itemId")
-        .or_else(|| string_field(&params, "item_id"))
+    let item_id = string_field(params, "itemId")
+        .or_else(|| string_field(params, "item_id"))
         .or_else(|| item.and_then(|item| string_field(item, "id")));
 
     let (event_type, lifecycle) = classify_method(runtime_method);
@@ -560,13 +556,13 @@ fn project_frame_with_deliveries(
     } else {
         Vec::new()
     };
-    let thread_metadata = project_thread_metadata(runtime_method, &params);
+    let thread_metadata = project_thread_metadata(runtime_method, params);
     let thread_metadata =
         merge_thread_identity(&thread_id, thread_metadata, thread_identity.as_ref());
     let data = if let Some(item) = item {
         project_item(item)
     } else {
-        project_event_data(runtime_method, &params)
+        project_event_data(runtime_method, params)
     };
     let mut payload = json!({
         "schemaVersion": PROJECTION_VERSION,
@@ -602,9 +598,12 @@ fn project_frame_with_deliveries(
 }
 
 #[cfg(test)]
-pub async fn persist_frame(data: &[u8], db: &PgPool) -> Result<Option<LiveProjection>, String> {
+pub async fn persist_frame(data: &Value, db: &PgPool) -> Result<Option<LiveProjection>, String> {
+    let Some(frame) = fixture_event(data)? else {
+        return Ok(None);
+    };
     persist_frame_with_deliveries(
-        data,
+        frame,
         db,
         &crate::delivery_contracts::warehouse_test_registry(),
         None,
@@ -613,8 +612,11 @@ pub async fn persist_frame(data: &[u8], db: &PgPool) -> Result<Option<LiveProjec
 }
 
 #[cfg(test)]
-fn project_frame(data: &[u8]) -> Result<Option<ProjectedEvent>, String> {
-    project_frame_with_deliveries(data, &crate::delivery_contracts::warehouse_test_registry())
+fn project_frame(data: &Value) -> Result<Option<ProjectedEvent>, String> {
+    let Some(frame) = fixture_event(data)? else {
+        return Ok(None);
+    };
+    project_frame_with_deliveries(frame, &crate::delivery_contracts::warehouse_test_registry())
 }
 
 fn mark_artifact_delivery_failure(payload: &mut Value, code: &str) {
@@ -628,57 +630,27 @@ fn mark_artifact_delivery_failure(payload: &mut Value, code: &str) {
     }
 }
 
-struct InternalFrame {
-    workspace_id: Option<Uuid>,
-    message: Map<String, Value>,
-    thread_identity: Option<RuntimeThreadIdentitySidecar>,
-}
-
-fn internal_frame(data: &[u8]) -> Result<Option<InternalFrame>, String> {
-    let text = std::str::from_utf8(data).map_err(|error| format!("invalid utf8: {error}"))?;
-    let json_text = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("data:"))
-        .map(str::trim_start)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let json_text = if json_text.is_empty() {
-        let raw = text.trim();
-        if !raw.starts_with('{') && !raw.starts_with('[') {
-            return Ok(None);
-        }
-        raw
-    } else {
-        json_text.trim()
-    };
-    if json_text.is_empty() {
-        return Ok(None);
-    }
-
-    let value: Value =
-        serde_json::from_str(json_text).map_err(|error| format!("invalid json: {error}"))?;
-    if value.get("method").and_then(Value::as_str) != Some("app-server-event") {
-        return Ok(None);
-    }
+#[cfg(test)]
+fn fixture_event(value: &Value) -> Result<Option<RuntimeEvent>, String> {
     let workspace_id = value
-        .pointer("/params/workspace_id")
-        .or_else(|| value.pointer("/params/workspaceId"))
+        .get("workspace_id")
         .and_then(Value::as_str)
         .and_then(|value| Uuid::parse_str(value).ok());
-    let message = match value.pointer("/params/message").and_then(Value::as_object) {
+    let message = match value.get("message").and_then(Value::as_object) {
         Some(message) => message.clone(),
         None => return Ok(None),
     };
     let thread_identity = value
-        .pointer("/params/thread_identity")
+        .get("thread_identity")
         .map(|value| {
             serde_json::from_value(value.clone())
                 .map_err(|_| "invalid Runtime Thread identity sidecar".to_string())
         })
         .transpose()?;
-    Ok(Some(InternalFrame {
+    Ok(Some(RuntimeEvent {
+        runtime_instance_id: Uuid::nil(),
         workspace_id,
-        message,
+        message: Value::Object(message),
         thread_identity,
     }))
 }
@@ -3564,33 +3536,29 @@ mod tests {
 
     #[test]
     fn projects_only_exact_final_tools_as_workspace_artifact_deliveries() {
-        let item = json!({
-            "method": "app-server-event",
-            "params": {"message": {"method": "item/completed", "params": {
-                "threadId": "thread-one",
-                "turnId": "turn-one",
-                "item": {
-                    "id": "item-final",
-                    "type": "mcpToolCall",
-                    "server": "supply_chain",
-                    "tool": "publish_network_planning_report",
-                    "status": "completed",
-                    "error": null,
-                    "result": {"content": [], "structuredContent": {
-                        "summary": "Created report.",
-                        "artifact": {
-                            "schema": "network_planning_report_markdown.v2",
-                            "displayName": "Warehouse network planning report",
-                            "mimeType": "text/markdown",
-                            "workspaceRelativePath": "outputs/network-report.md",
-                            "byteSize": 128
-                        }
-                    }}
-                }
-            }}}
-        });
-        let frame = format!("data: {item}\n\n");
-        let projected = project_frame(frame.as_bytes()).unwrap().unwrap();
+        let item = json!({"message": {"method": "item/completed", "params": {
+            "threadId": "thread-one",
+            "turnId": "turn-one",
+            "item": {
+                "id": "item-final",
+                "type": "mcpToolCall",
+                "server": "supply_chain",
+                "tool": "publish_network_planning_report",
+                "status": "completed",
+                "error": null,
+                "result": {"content": [], "structuredContent": {
+                    "summary": "Created report.",
+                    "artifact": {
+                        "schema": "network_planning_report_markdown.v2",
+                        "displayName": "Warehouse network planning report",
+                        "mimeType": "text/markdown",
+                        "workspaceRelativePath": "outputs/network-report.md",
+                        "byteSize": 128
+                    }
+                }}
+            }
+        }}});
+        let projected = project_frame(&item).unwrap().unwrap();
         assert_eq!(projected.artifacts.len(), 1);
         assert_eq!(
             projected.artifacts[0].workspace_relative_path,
@@ -3605,40 +3573,36 @@ mod tests {
             .to_string()
             .contains("outputs/network-report.md"));
 
-        let item = json!({
-            "method": "app-server-event",
-            "params": {"message": {"method": "item/completed", "params": {
-                "threadId": "thread-one",
-                "turnId": "turn-one",
-                "item": {
-                    "id": "item-intermediate",
-                    "type": "mcpToolCall",
-                    "server": "supply_chain",
-                    "tool": "compare_network_scenarios",
-                    "result": {
-                        "content": [{
-                            "type": "resource_link",
-                            "name": "comparison",
-                            "title": "network_comparison.v2",
+        let item = json!({"message": {"method": "item/completed", "params": {
+            "threadId": "thread-one",
+            "turnId": "turn-one",
+            "item": {
+                "id": "item-intermediate",
+                "type": "mcpToolCall",
+                "server": "supply_chain",
+                "tool": "compare_network_scenarios",
+                "result": {
+                    "content": [{
+                        "type": "resource_link",
+                        "name": "comparison",
+                        "title": "network_comparison.v2",
+                        "uri": "supply-chain://resources/comparison",
+                        "mimeType": "application/json",
+                        "size": 128
+                    }],
+                    "structuredContent": {
+                        "summary": "Compared.",
+                        "resource_ref": {
+                            "type": "mcp_resource",
+                            "server": "supply_chain",
                             "uri": "supply-chain://resources/comparison",
-                            "mimeType": "application/json",
-                            "size": 128
-                        }],
-                        "structuredContent": {
-                            "summary": "Compared.",
-                            "resource_ref": {
-                                "type": "mcp_resource",
-                                "server": "supply_chain",
-                                "uri": "supply-chain://resources/comparison",
-                                "resource_schema": "network_comparison.v2"
-                            }
+                            "resource_schema": "network_comparison.v2"
                         }
                     }
                 }
-            }}}
-        });
-        let frame = format!("data: {item}\n\n");
-        let projected = project_frame(frame.as_bytes()).unwrap().unwrap();
+            }
+        }}});
+        let projected = project_frame(&item).unwrap().unwrap();
         assert!(projected.artifacts.is_empty());
         assert_eq!(projected.resource_refs.len(), 1);
         assert_eq!(
@@ -3647,15 +3611,12 @@ mod tests {
         );
         assert!(projected.payload.pointer("/data/artifacts").is_none());
 
-        let mut invalid =
-            serde_json::from_str::<Value>(frame.trim_start_matches("data: ").trim()).unwrap();
-        invalid["params"]["message"]["params"]["item"]["server"] = json!("supply_chain");
-        invalid["params"]["message"]["params"]["item"]["tool"] =
-            json!("publish_network_planning_report");
-        invalid["params"]["message"]["params"]["item"]["result"]["structuredContent"] =
+        let mut invalid = item;
+        invalid["message"]["params"]["item"]["server"] = json!("supply_chain");
+        invalid["message"]["params"]["item"]["tool"] = json!("publish_network_planning_report");
+        invalid["message"]["params"]["item"]["result"]["structuredContent"] =
             json!({"summary":"bad","artifact":{"schema":"wrong.v1"}});
-        let frame = format!("data: {invalid}\n\n");
-        let projected = project_frame(frame.as_bytes()).unwrap().unwrap();
+        let projected = project_frame(&invalid).unwrap().unwrap();
         assert!(projected.artifacts.is_empty());
         assert_eq!(
             projected
@@ -3697,11 +3658,9 @@ mod tests {
 
     #[test]
     fn projects_completed_items_to_a_versioned_safe_contract() {
-        let frame = br#"data: {"method":"app-server-event","params":{"workspace_id":"workspace-1","message":{"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1","item":{"id":"item-1","type":"dynamicToolCall","tool":"write_stdin","status":"completed","arguments":{"session_id":7,"chars":"secret"},"contentItems":[{"type":"inputText","text":"done"}]}}}}}
+        let frame = json!({"workspace_id": "workspace-1", "message": {"method": "item/completed", "params": {"threadId": "thread-1", "turnId": "turn-1", "item": {"id": "item-1", "type": "dynamicToolCall", "tool": "write_stdin", "status": "completed", "arguments": {"session_id": 7, "chars": "secret"}, "contentItems": [{"type": "inputText", "text": "done"}]}}}});
 
-"#;
-
-        let event = project_frame(frame).unwrap().unwrap();
+        let event = project_frame(&frame).unwrap().unwrap();
 
         assert_eq!(event.event_type, "codex.item.completed");
         assert_eq!(event.thread_id, "thread-1");
@@ -3975,10 +3934,8 @@ mod tests {
 
     #[test]
     fn preserves_mcp_tool_error_semantics_with_existing_sanitizer() {
-        let frame = br#"data: {"method":"app-server-event","params":{"message":{"method":"item/completed","params":{"threadId":"thread-1","item":{"id":"item-1","type":"mcpToolCall","error":{"message":"MCP failed at /private/profile/secret.json","credential":"<credential-fragment>"}}}}}}
-
-"#;
-        let event = project_frame(frame).unwrap().unwrap();
+        let frame = json!({"message": {"method": "item/completed", "params": {"threadId": "thread-1", "item": {"id": "item-1", "type": "mcpToolCall", "error": {"message": "MCP failed at /private/profile/secret.json", "credential": "<credential-fragment>"}}}}});
+        let event = project_frame(&frame).unwrap().unwrap();
         assert_eq!(
             event.payload["data"]["error"]["message"],
             "MCP failed at [workspace-path]/secret.json"
@@ -3990,11 +3947,9 @@ mod tests {
 
     #[test]
     fn keeps_unknown_notifications_without_exposing_arbitrary_params() {
-        let frame = br#"data: {"method":"app-server-event","params":{"message":{"method":"item/futureEvent","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","credential":"secret","payload":{"local":"value"}}}}}
+        let frame = json!({"message": {"method": "item/futureEvent", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1", "credential": "secret", "payload": {"local": "value"}}}});
 
-"#;
-
-        let event = project_frame(frame).unwrap().unwrap();
+        let event = project_frame(&frame).unwrap().unwrap();
 
         assert_eq!(event.event_type, "codex.unknown");
         assert_eq!(event.payload["data"]["sourceType"], "item/futureEvent");
@@ -4004,10 +3959,8 @@ mod tests {
 
     #[test]
     fn keeps_webapp_runtime_state_and_error_details_with_secret_redaction() {
-        let status = br#"data: {"method":"app-server-event","params":{"message":{"method":"thread/status/changed","params":{"threadId":"thread-1","status":{"type":"active","activeFlags":["waiting"]}}}}}
-
-"#;
-        let status = project_frame(status).unwrap().unwrap();
+        let status = json!({"message": {"method": "thread/status/changed", "params": {"threadId": "thread-1", "status": {"type": "active", "activeFlags": ["waiting"]}}}});
+        let status = project_frame(&status).unwrap().unwrap();
         assert_eq!(status.event_type, "codex.thread.status.changed");
         assert_eq!(
             status.payload["data"]["sourceType"],
@@ -4022,10 +3975,8 @@ mod tests {
             Some("active")
         );
 
-        let error = br#"data: {"method":"app-server-event","params":{"message":{"method":"error","params":{"threadId":"thread-1","willRetry":true,"error":{"message":"stream disconnected <credential-fragment>","additionalDetails":"provider body https://provider.invalid/<credential-fragment>","codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":null}},"apiKey":"must-not-leak"}}}}}
-
-"#;
-        let error = project_frame(error).unwrap().unwrap();
+        let error = json!({"message": {"method": "error", "params": {"threadId": "thread-1", "willRetry": true, "error": {"message": "stream disconnected <credential-fragment>", "additionalDetails": "provider body https://provider.invalid/<credential-fragment>", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": null}}, "apiKey": "must-not-leak"}}}});
+        let error = project_frame(&error).unwrap().unwrap();
         assert_eq!(error.payload["data"]["sourceType"], "error");
         assert_eq!(
             error.payload["data"]["error"]["message"],
@@ -4036,10 +3987,8 @@ mod tests {
         assert!(!error.payload.to_string().contains("credential-fragment"));
         assert!(!error.payload.to_string().contains("provider.invalid"));
 
-        let completed = br#"data: {"method":"app-server-event","params":{"message":{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","error":{"message":"provider body <credential-fragment>","additionalDetails":"https://provider.invalid/<credential-fragment>"}}}}}}
-
-"#;
-        let completed = project_frame(completed).unwrap().unwrap();
+        let completed = json!({"message": {"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"id": "turn-1", "error": {"message": "provider body <credential-fragment>", "additionalDetails": "https://provider.invalid/<credential-fragment>"}}}}});
+        let completed = project_frame(&completed).unwrap().unwrap();
         assert_eq!(
             completed.payload["data"]["turn"]["error"]["code"],
             "unknown"
@@ -4169,10 +4118,8 @@ mod tests {
 
     #[test]
     fn projects_provider_function_tools_error_for_live_and_completed_turns() {
-        let live = br#"data: {"method":"app-server-event","params":{"message":{"method":"error","params":{"threadId":"thread-1","error":{"message":"provider body <credential-fragment>","additionalDetails":"provider body","codexErrorInfo":"providerFunctionToolsUnsupported"}}}}}
-
-"#;
-        let live = project_frame(live).unwrap().unwrap();
+        let live = json!({"message": {"method": "error", "params": {"threadId": "thread-1", "error": {"message": "provider body <credential-fragment>", "additionalDetails": "provider body", "codexErrorInfo": "providerFunctionToolsUnsupported"}}}});
+        let live = project_frame(&live).unwrap().unwrap();
         assert_eq!(
             live.payload["data"]["error"],
             json!({
@@ -4183,10 +4130,8 @@ mod tests {
             })
         );
 
-        let completed = br#"data: {"method":"app-server-event","params":{"message":{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","error":{"message":"provider body <credential-fragment>","additionalDetails":"provider body","codexErrorInfo":"providerFunctionToolsUnsupported"}}}}}}
-
-"#;
-        let completed = project_frame(completed).unwrap().unwrap();
+        let completed = json!({"message": {"method": "turn/completed", "params": {"threadId": "thread-1", "turn": {"id": "turn-1", "error": {"message": "provider body <credential-fragment>", "additionalDetails": "provider body", "codexErrorInfo": "providerFunctionToolsUnsupported"}}}}});
+        let completed = project_frame(&completed).unwrap().unwrap();
         assert_eq!(
             completed.payload["data"]["turn"]["error"]["code"],
             "provider_function_tools_unsupported"
@@ -4286,10 +4231,8 @@ mod tests {
 
     #[test]
     fn projects_platform_approvals_without_runtime_request_ids() {
-        let frame = br#"data: {"method":"app-server-event","params":{"message":{"method":"platform/approvalRequested","params":{"approvalId":"018f-id","threadId":"thread-1","turnId":"turn-1","itemId":"item-1"}}}}
-
-"#;
-        let event = project_frame(frame).unwrap().unwrap();
+        let frame = json!({"message": {"method": "platform/approvalRequested", "params": {"approvalId": "018f-id", "threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1"}}});
+        let event = project_frame(&frame).unwrap().unwrap();
         assert_eq!(event.event_type, "platform.approval.requested");
         assert_eq!(event.turn_id.as_deref(), Some("turn-1"));
         assert_eq!(event.item_id.as_deref(), Some("item-1"));
@@ -4320,23 +4263,15 @@ mod tests {
                 "[redacted]",
             ),
         ] {
-            let mut frame = b"data: ".to_vec();
-            frame.extend(
-                serde_json::to_vec(&json!({
-                    "method": "app-server-event",
-                    "params": {"message": {
-                        "method": "platform/approvalRequested",
-                        "params": {
-                            "approvalId": "approval-1", "threadId": "thread-1",
-                            "requestMethod": method,
-                            "requestParams": {"mode": mode, "credentialKind": kind,
-                                "apiKey": "must-not-leak", "credential": "must-not-leak"}
-                        }
-                    }}
-                }))
-                .unwrap(),
-            );
-            frame.extend_from_slice(b"\n\n");
+            let frame = json!({"message": {
+                "method": "platform/approvalRequested",
+                "params": {
+                    "approvalId": "approval-1", "threadId": "thread-1",
+                    "requestMethod": method,
+                    "requestParams": {"mode": mode, "credentialKind": kind,
+                        "apiKey": "must-not-leak", "credential": "must-not-leak"}
+                }
+            }});
             let event = project_frame(&frame).unwrap().unwrap();
             assert_eq!(
                 event.payload["data"]["requestParams"]["credentialKind"],
@@ -4353,19 +4288,15 @@ mod tests {
     #[test]
     fn projects_only_platform_ids_for_resolved_approvals() {
         let approval_id = Uuid::now_v7();
-        let safe = format!(
-            "data: {{\"method\":\"app-server-event\",\"params\":{{\"message\":{{\"method\":\"serverRequest/resolved\",\"params\":{{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\",\"itemId\":\"item-1\",\"requestId\":\"{approval_id}\"}}}}}}}}\n\n"
-        );
-        let event = project_frame(safe.as_bytes()).unwrap().unwrap();
+        let safe = json!({"message": {"method": "serverRequest/resolved", "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1", "requestId": approval_id}}});
+        let event = project_frame(&safe).unwrap().unwrap();
         assert_eq!(event.event_type, "platform.approval.resolved");
         assert_eq!(event.turn_id.as_deref(), Some("turn-1"));
         assert_eq!(event.item_id.as_deref(), Some("item-1"));
         assert_eq!(event.payload["data"]["requestId"], approval_id.to_string());
 
-        let unsafe_frame = br#"data: {"method":"app-server-event","params":{"message":{"method":"serverRequest/resolved","params":{"threadId":"thread-1","requestId":77}}}}
-
-"#;
-        let event = project_frame(unsafe_frame).unwrap().unwrap();
+        let unsafe_frame = json!({"message": {"method": "serverRequest/resolved", "params": {"threadId": "thread-1", "requestId": 77}}});
+        let event = project_frame(&unsafe_frame).unwrap().unwrap();
         assert!(event.payload["data"].get("requestId").is_none());
     }
 
@@ -4431,19 +4362,16 @@ mod tests {
         assert!(!text.contains("&#"));
         assert!(!text.contains("&sol;"));
 
-        let completed_frame = json!({
-            "method": "app-server-event",
-            "params": {"message": {
-                "method": "item/completed",
-                "params": {"threadId": "child-thread", "turnId": "turn-1", "item": {
-                    "id": "item-1",
-                    "type": "agentMessage",
-                    "phase": "commentary",
-                    "text": markdown,
-                }}
+        let completed_frame = json!({"message": {
+            "method": "item/completed",
+            "params": {"threadId": "child-thread", "turnId": "turn-1", "item": {
+                "id": "item-1",
+                "type": "agentMessage",
+                "phase": "commentary",
+                "text": markdown,
             }}
-        });
-        let completed = project_frame(format!("data: {completed_frame}\n\n").as_bytes())
+        }});
+        let completed = project_frame(&completed_frame)
             .expect("completed frame parses")
             .expect("completed frame projects");
         let completed_text = completed.payload["data"]["text"]
@@ -4470,19 +4398,16 @@ mod tests {
             "/Users/example/runner/workspaces/workspace-1/normalized/file.csv)",
         ];
         for delta in delta_frames {
-            let frame = json!({
-                "method": "app-server-event",
-                "params": {"message": {
-                    "method": "item/agentMessage/delta",
-                    "params": {
-                        "threadId": "child-thread",
-                        "turnId": "turn-1",
-                        "itemId": "item-1",
-                        "delta": delta,
-                    }
-                }}
-            });
-            let projected = project_frame(format!("data: {frame}\n\n").as_bytes())
+            let frame = json!({"message": {
+                "method": "item/agentMessage/delta",
+                "params": {
+                    "threadId": "child-thread",
+                    "turnId": "turn-1",
+                    "itemId": "item-1",
+                    "delta": delta,
+                }
+            }});
+            let projected = project_frame(&frame)
                 .expect("delta frame parses")
                 .expect("delta frame projects");
             assert!(projected.payload["data"].get("delta").is_none());
@@ -4543,19 +4468,16 @@ mod tests {
         assert!(projected_text.contains("[http](http://example.com/file.csv)"));
         assert!(projected_text.contains("[https](https://example.com/file.csv)"));
 
-        let completed_frame = json!({
-            "method": "app-server-event",
-            "params": {"message": {
-                "method": "item/completed",
-                "params": {"threadId": "child-thread", "turnId": "turn-1", "item": {
-                    "id": "item-angle",
-                    "type": "agentMessage",
-                    "phase": "final_answer",
-                    "text": markdown,
-                }}
+        let completed_frame = json!({"message": {
+            "method": "item/completed",
+            "params": {"threadId": "child-thread", "turnId": "turn-1", "item": {
+                "id": "item-angle",
+                "type": "agentMessage",
+                "phase": "final_answer",
+                "text": markdown,
             }}
-        });
-        let live = project_frame(format!("data: {completed_frame}\n\n").as_bytes())
+        }});
+        let live = project_frame(&completed_frame)
             .expect("completed frame parses")
             .expect("completed frame projects");
         let live_text = live.payload["data"]["text"]
@@ -4565,23 +4487,20 @@ mod tests {
         assert!(!live_text.contains("/Users/example/runner/workspaces"));
         assert!(live_text.contains("[relative](normalized/file.csv)"));
 
-        let nested_frame = json!({
-            "method": "app-server-event",
-            "params": {"message": {
-                "method": "turn/completed",
-                "params": {"threadId": "root-thread", "turn": {
-                    "id": "turn-angle",
-                    "status": "completed",
-                    "items": [{
-                        "id": "item-angle",
-                        "type": "agentMessage",
-                        "phase": "final_answer",
-                        "text": markdown,
-                    }]
-                }}
+        let nested_frame = json!({"message": {
+            "method": "turn/completed",
+            "params": {"threadId": "root-thread", "turn": {
+                "id": "turn-angle",
+                "status": "completed",
+                "items": [{
+                    "id": "item-angle",
+                    "type": "agentMessage",
+                    "phase": "final_answer",
+                    "text": markdown,
+                }]
             }}
-        });
-        let nested = project_frame(format!("data: {nested_frame}\n\n").as_bytes())
+        }});
+        let nested = project_frame(&nested_frame)
             .expect("nested frame parses")
             .expect("nested frame projects");
         let nested_text = nested.payload["data"]["turn"]["items"][0]["text"]
@@ -4628,19 +4547,16 @@ mod tests {
         );
         assert_eq!(projected_item["text"], markdown);
 
-        let completed_frame = json!({
-            "method": "app-server-event",
-            "params": {"message": {
-                "method": "item/completed",
-                "params": {"threadId": "child-thread", "turnId": "turn-1", "item": {
-                    "id": "item-slashes",
-                    "type": "agentMessage",
-                    "phase": "final_answer",
-                    "text": markdown,
-                }}
+        let completed_frame = json!({"message": {
+            "method": "item/completed",
+            "params": {"threadId": "child-thread", "turnId": "turn-1", "item": {
+                "id": "item-slashes",
+                "type": "agentMessage",
+                "phase": "final_answer",
+                "text": markdown,
             }}
-        });
-        let completed = project_frame(format!("data: {completed_frame}\n\n").as_bytes())
+        }});
+        let completed = project_frame(&completed_frame)
             .expect("completed frame parses")
             .expect("completed frame projects");
         assert_eq!(completed.payload["data"]["text"], markdown);
@@ -4801,26 +4717,23 @@ mod tests {
 
     #[test]
     fn projects_turn_completed_nested_agent_items_through_item_owner() {
-        let frame = json!({
-            "method": "app-server-event",
-            "params": {"message": {
-                "method": "turn/completed",
-                "params": {
-                    "threadId": "root-thread",
-                    "turn": {
-                        "id": "turn-1",
-                        "status": "completed",
-                        "items": [{
-                            "id": "item-1",
-                            "type": "agentMessage",
-                            "phase": "final_answer",
-                            "text": "[unsafe](/Users/example/secret.csv) [entity](&#X2F;Users/example/entity.csv)"
-                        }]
-                    }
+        let frame = json!({"message": {
+            "method": "turn/completed",
+            "params": {
+                "threadId": "root-thread",
+                "turn": {
+                    "id": "turn-1",
+                    "status": "completed",
+                    "items": [{
+                        "id": "item-1",
+                        "type": "agentMessage",
+                        "phase": "final_answer",
+                        "text": "[unsafe](/Users/example/secret.csv) [entity](&#X2F;Users/example/entity.csv)"
+                    }]
                 }
-            }}
-        });
-        let projected = project_frame(format!("data: {frame}\n\n").as_bytes())
+            }
+        }});
+        let projected = project_frame(&frame)
             .expect("turn frame parses")
             .expect("turn frame projects");
         let turn = &projected.payload["data"]["turn"];
@@ -4837,22 +4750,22 @@ mod tests {
     }
 
     #[test]
-    fn ignores_sse_keepalive_frames() {
-        assert_eq!(project_frame(b": keepalive\n\n").unwrap(), None);
+    fn ignores_heartbeat_without_thread_identity() {
+        assert_eq!(
+            project_frame(&json!({"message":{"method":"heartbeat","params":{}}})).unwrap(),
+            None
+        );
     }
 
     #[test]
     fn projects_thread_archive_and_name_notifications() {
-        let archived = br#"data: {"method":"app-server-event","params":{"message":{"method":"thread/archived","params":{"threadId":"thread-1"}}}}
-
-"#;
-        let archived = project_frame(archived).unwrap().unwrap();
+        let archived =
+            json!({"message": {"method": "thread/archived", "params": {"threadId": "thread-1"}}});
+        let archived = project_frame(&archived).unwrap().unwrap();
         assert_eq!(archived.event_type, "codex.thread.archived");
 
-        let renamed = br#"data: {"method":"app-server-event","params":{"message":{"method":"thread/name/updated","params":{"threadId":"thread-1","threadName":"Durable name"}}}}
-
-"#;
-        let renamed = project_frame(renamed).unwrap().unwrap();
+        let renamed = json!({"message": {"method": "thread/name/updated", "params": {"threadId": "thread-1", "threadName": "Durable name"}}});
+        let renamed = project_frame(&renamed).unwrap().unwrap();
         assert_eq!(renamed.event_type, "codex.thread.name.updated");
         assert_eq!(renamed.payload["data"]["threadName"], "Durable name");
     }
@@ -4876,11 +4789,8 @@ mod tests {
                 "status": {"type": "idle", "activeFlags": ["waitingOnUserInput"]}
             }
         });
-        let frame = json!({
-            "method": "app-server-event",
-            "params": {"thread_identity": identity, "message": message}
-        });
-        let event = project_frame(format!("data: {frame}\n\n").as_bytes())
+        let frame = json!({"thread_identity": identity, "message": message});
+        let event = project_frame(&frame)
             .expect("sidecar frame parses")
             .expect("sidecar frame projects");
         let metadata = event.thread_metadata.expect("hydrated metadata");
@@ -4894,17 +4804,13 @@ mod tests {
     #[test]
     fn rejects_malformed_runtime_identity_sidecar_instead_of_dropping_it() {
         let frame = json!({
-            "method": "app-server-event",
-            "params": {
-                "thread_identity": {"Resolved": {"thread_id": "child-thread"}},
-                "message": {
-                    "method": "thread/status/changed",
-                    "params": {"threadId": "child-thread", "status": {"type": "idle"}}
-                }
+            "thread_identity": {"Resolved": {"thread_id": "child-thread"}},
+            "message": {
+                "method": "thread/status/changed",
+                "params": {"threadId": "child-thread", "status": {"type": "idle"}}
             }
         });
-        let error = project_frame(format!("data: {frame}\n\n").as_bytes())
-            .expect_err("malformed sidecar must be observable");
+        let error = project_frame(&frame).expect_err("malformed sidecar must be observable");
         assert_eq!(error, "invalid Runtime Thread identity sidecar");
     }
 
@@ -4921,26 +4827,23 @@ mod tests {
             },
         );
         let frame = json!({
-            "method": "app-server-event",
-            "params": {
-                "thread_identity": identity,
-                "message": {
-                    "method": "thread/started",
-                    "params": {
-                        "thread": {
-                            "id": "child-thread",
-                            "parentThreadId": "root-thread",
-                            "source": {"subAgent": {"thread_spawn": {
-                                "parent_thread_id": "root-thread",
-                                "depth": 1,
-                                "agent_role": "data_planning_agent"
-                            }}}
-                        }
+            "thread_identity": identity,
+            "message": {
+                "method": "thread/started",
+                "params": {
+                    "thread": {
+                        "id": "child-thread",
+                        "parentThreadId": "root-thread",
+                        "source": {"subAgent": {"thread_spawn": {
+                            "parent_thread_id": "root-thread",
+                            "depth": 1,
+                            "agent_role": "data_planning_agent"
+                        }}}
                     }
                 }
             }
         });
-        let event = project_frame(format!("data: {frame}\n\n").as_bytes())
+        let event = project_frame(&frame)
             .expect("conflicting metadata frame parses")
             .expect("conflicting metadata frame projects");
         assert_eq!(
@@ -4955,12 +4858,8 @@ mod tests {
     #[test]
     fn projects_runtime_child_thread_identity_from_the_official_thread_shape() {
         let workspace_id = Uuid::now_v7();
-        let frame = format!(
-            r#"data: {{"method":"app-server-event","params":{{"workspace_id":"{workspace_id}","message":{{"method":"thread/started","params":{{"thread":{{"id":"child-thread","parentThreadId":"root-thread","source":{{"subAgent":{{"thread_spawn":{{"parent_thread_id":"root-thread","depth":1,"agent_path":"/root/network","agent_nickname":"Network","agent_role":"network_agent"}}}}}},"status":{{"type":"idle","activeFlags":[]}}}}}}}}}}}}
-
-"#
-        );
-        let event = project_frame(frame.as_bytes()).unwrap().unwrap();
+        let frame = json!({"workspace_id": workspace_id, "message": {"method": "thread/started", "params": {"thread": {"id": "child-thread", "parentThreadId": "root-thread", "source": {"subAgent": {"thread_spawn": {"parent_thread_id": "root-thread", "depth": 1, "agent_path": "/root/network", "agent_nickname": "Network", "agent_role": "network_agent"}}}, "status": {"type": "idle", "activeFlags": []}}}}});
+        let event = project_frame(&frame).unwrap().unwrap();
 
         assert_eq!(event.event_type, "codex.thread.started");
         assert_eq!(event.workspace_id, Some(workspace_id));
@@ -4976,10 +4875,8 @@ mod tests {
 
     #[test]
     fn projects_token_usage_without_treating_counts_as_credentials() {
-        let frame = br#"data: {"method":"app-server-event","params":{"message":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","turnId":"turn-1","tokenUsage":{"total":{"totalTokens":150,"inputTokens":100,"cachedInputTokens":25,"outputTokens":50,"reasoningOutputTokens":0},"last":{"totalTokens":150,"inputTokens":100,"cachedInputTokens":25,"outputTokens":50,"reasoningOutputTokens":0},"modelContextWindow":200000}}}}}
-
-"#;
-        let event = project_frame(frame).unwrap().unwrap();
+        let frame = json!({"message": {"method": "thread/tokenUsage/updated", "params": {"threadId": "thread-1", "turnId": "turn-1", "tokenUsage": {"total": {"totalTokens": 150, "inputTokens": 100, "cachedInputTokens": 25, "outputTokens": 50, "reasoningOutputTokens": 0}, "last": {"totalTokens": 150, "inputTokens": 100, "cachedInputTokens": 25, "outputTokens": 50, "reasoningOutputTokens": 0}, "modelContextWindow": 200000}}}});
+        let event = project_frame(&frame).unwrap().unwrap();
         assert_eq!(event.event_type, "codex.thread.token_usage.updated");
         assert_eq!(
             event.payload["data"]["tokenUsage"]["total"]["totalTokens"],

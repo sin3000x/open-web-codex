@@ -345,7 +345,8 @@ async fn main() -> anyhow::Result<()> {
         let deliveries = deliveries.clone();
         let native_visualizations = native_visualizations.clone();
         tokio::spawn(async move {
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+            let (tx, mut rx) =
+                tokio::sync::mpsc::unbounded_channel::<open_web_codex_adapter::RuntimeEvent>();
 
             // Subscribe to adapter events
             let adapter_clone = adapter.clone();
@@ -359,14 +360,8 @@ async fn main() -> anyhow::Result<()> {
             // to connected browsers. The database cursor is therefore always
             // available when a client reconnects after seeing an event.
             let mut reconciled_runtime_instance_id = None;
-            while let Some(data) = rx.recv().await {
-                let runtime_instance_id = match frame_runtime_instance_id(&data) {
-                    Ok(runtime_instance_id) => runtime_instance_id,
-                    Err(error) => {
-                        tracing::warn!("invalid Runtime instance event frame: {error}");
-                        continue;
-                    }
-                };
+            while let Some(mut data) = rx.recv().await {
+                let runtime_instance_id = data.runtime_instance_id;
                 if reconciled_runtime_instance_id != Some(runtime_instance_id) {
                     if let Err(error) = approvals
                         .cancel_stale_runtime_requests(runtime_instance_id)
@@ -377,7 +372,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                     reconciled_runtime_instance_id = Some(runtime_instance_id);
                 }
-                let runtime_resolution = match runtime_resolved_request(&data) {
+                let runtime_resolution = match runtime_resolved_request(&data.message) {
                     Ok(runtime_resolution) => runtime_resolution,
                     Err(error) => {
                         tracing::warn!("invalid server-request resolution frame: {error}");
@@ -405,43 +400,32 @@ async fn main() -> anyhow::Result<()> {
                             continue;
                         }
                     };
-                    let public_data = match public_resolved_approval_frame(&data, &resolved) {
-                        Ok(frame) => frame,
+                    data.message = public_resolved_approval_message(&resolved);
+                    data.thread_identity = None;
+                } else {
+                    match approvals
+                        .capture_message(runtime_instance_id, &data.message)
+                        .await
+                    {
+                        Ok(Some(id)) => match public_approval_message(&data.message, id) {
+                            Ok(message) => {
+                                data.message = message;
+                                data.thread_identity = None;
+                            }
+                            Err(error) => {
+                                tracing::warn!("approval projection failed: {error}");
+                                continue;
+                            }
+                        },
+                        Ok(None) => {}
                         Err(error) => {
-                            tracing::warn!("approval resolution projection failed: {error}");
+                            tracing::warn!("app-server request was not persisted: {error}");
                             continue;
                         }
-                    };
-                    persist_and_broadcast(
-                        &public_data,
-                        &projection_db,
-                        &event_bus,
-                        &git,
-                        &deliveries,
-                        native_visualizations.as_ref(),
-                    )
-                    .await;
-                    continue;
-                }
-                let captured = match approvals.capture_event_frame(&data).await {
-                    Ok(captured) => captured,
-                    Err(error) => {
-                        tracing::warn!("app-server request was not persisted: {error}");
-                        continue;
                     }
-                };
-                let public_data = match captured {
-                    Some(approval_id) => match public_approval_frame(&data, approval_id) {
-                        Ok(frame) => frame,
-                        Err(error) => {
-                            tracing::warn!("approval projection failed: {error}");
-                            continue;
-                        }
-                    },
-                    None => data,
-                };
+                }
                 persist_and_broadcast(
-                    &public_data,
+                    data,
                     &projection_db,
                     &event_bus,
                     &git,
@@ -496,7 +480,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn persist_and_broadcast(
-    data: &[u8],
+    data: open_web_codex_adapter::RuntimeEvent,
     projection_db: &sqlx::PgPool,
     event_bus: &tokio::sync::broadcast::Sender<open_web_codex_platform_store::LiveEvent>,
     git: &Arc<GitRuntime>,
@@ -533,18 +517,9 @@ async fn persist_and_broadcast(
     }
 }
 
-fn runtime_resolved_request(frame: &[u8]) -> anyhow::Result<Option<(String, serde_json::Value)>> {
-    let payload = frame
-        .strip_prefix(b"data: ")
-        .and_then(|value| value.strip_suffix(b"\n\n"))
-        .ok_or_else(|| anyhow::anyhow!("invalid app-server event frame"))?;
-    let envelope: serde_json::Value = serde_json::from_slice(payload)?;
-    let Some(message) = envelope
-        .pointer("/params/message")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return Ok(None);
-    };
+fn runtime_resolved_request(
+    message: &serde_json::Value,
+) -> anyhow::Result<Option<(String, serde_json::Value)>> {
     if message.get("method").and_then(serde_json::Value::as_str) != Some("serverRequest/resolved") {
         return Ok(None);
     }
@@ -566,29 +541,7 @@ fn runtime_resolved_request(frame: &[u8]) -> anyhow::Result<Option<(String, serd
     Ok(Some((thread_id, request_id)))
 }
 
-fn frame_runtime_instance_id(frame: &[u8]) -> anyhow::Result<uuid::Uuid> {
-    let payload = frame
-        .strip_prefix(b"data: ")
-        .and_then(|value| value.strip_suffix(b"\n\n"))
-        .ok_or_else(|| anyhow::anyhow!("invalid app-server event frame"))?;
-    let envelope: serde_json::Value = serde_json::from_slice(payload)?;
-    let value = envelope
-        .pointer("/params/runtime_instance_id")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("event omitted Runtime instance id"))?;
-    Ok(uuid::Uuid::parse_str(value)?)
-}
-
-fn public_resolved_approval_frame(
-    frame: &[u8],
-    resolved: &ResolvedApproval,
-) -> anyhow::Result<Vec<u8>> {
-    let payload = frame
-        .strip_prefix(b"data: ")
-        .and_then(|value| value.strip_suffix(b"\n\n"))
-        .ok_or_else(|| anyhow::anyhow!("invalid app-server event frame"))?;
-    let envelope: serde_json::Value = serde_json::from_slice(payload)?;
-    let workspace_id = envelope.pointer("/params/workspace_id").cloned();
+fn public_resolved_approval_message(resolved: &ResolvedApproval) -> serde_json::Value {
     let mut public_params = serde_json::Map::from_iter([
         (
             "threadId".to_string(),
@@ -625,33 +578,13 @@ fn public_resolved_approval_frame(
             serde_json::Value::String(request_mode.as_str().to_string()),
         );
     }
-    let public = serde_json::json!({
-        "method": "app-server-event",
-        "params": {
-            "workspace_id": workspace_id,
-            "message": {
-                "method": "serverRequest/resolved",
-                "params": public_params,
-            }
-        }
-    });
-    let mut projected = b"data: ".to_vec();
-    serde_json::to_writer(&mut projected, &public)?;
-    projected.extend_from_slice(b"\n\n");
-    Ok(projected)
+    serde_json::json!({"method":"serverRequest/resolved","params":public_params})
 }
 
-fn public_approval_frame(frame: &[u8], approval_id: uuid::Uuid) -> anyhow::Result<Vec<u8>> {
-    let payload = frame
-        .strip_prefix(b"data: ")
-        .and_then(|value| value.strip_suffix(b"\n\n"))
-        .ok_or_else(|| anyhow::anyhow!("invalid app-server event frame"))?;
-    let envelope: serde_json::Value = serde_json::from_slice(payload)?;
-    let workspace_id = envelope.pointer("/params/workspace_id").cloned();
-    let message = envelope
-        .pointer("/params/message")
-        .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| anyhow::anyhow!("approval omitted message"))?;
+fn public_approval_message(
+    message: &serde_json::Value,
+    approval_id: uuid::Uuid,
+) -> anyhow::Result<serde_json::Value> {
     let request_method = message
         .get("method")
         .and_then(serde_json::Value::as_str)
@@ -690,27 +623,11 @@ fn public_approval_frame(frame: &[u8], approval_id: uuid::Uuid) -> anyhow::Resul
     }
     let turn_id = request_params.get("turnId").cloned();
     let item_id = request_params.get("itemId").cloned();
-    let public = serde_json::json!({
-        "method": "app-server-event",
-        "params": {
-            "workspace_id": workspace_id,
-            "message": {
-                "method": "platform/approvalRequested",
-                "params": {
-                    "approvalId": approval_id,
-                    "threadId": thread_id,
-                    "turnId": turn_id,
-                    "itemId": item_id,
-                    "requestMethod": request_method,
-                    "requestParams": request_params,
-                }
-            }
-        }
-    });
-    let mut projected = b"data: ".to_vec();
-    serde_json::to_writer(&mut projected, &public)?;
-    projected.extend_from_slice(b"\n\n");
-    Ok(projected)
+    Ok(serde_json::json!({
+        "method":"platform/approvalRequested",
+        "params":{"approvalId":approval_id,"threadId":thread_id,"turnId":turn_id,
+        "itemId":item_id,"requestMethod":request_method,"requestParams":request_params}
+    }))
 }
 
 fn prepare_single_profile_auth_import(
@@ -911,8 +828,8 @@ async fn ensure_local_owner(db: &sqlx::PgPool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        import_file_backed_codex_auth_if_missing, public_approval_frame,
-        public_resolved_approval_frame, runtime_resolved_request, Cli,
+        import_file_backed_codex_auth_if_missing, public_approval_message,
+        public_resolved_approval_message, runtime_resolved_request, Cli,
     };
     use clap::Parser;
     use open_web_codex_approval_service::{
@@ -989,37 +906,28 @@ mod tests {
 
     #[test]
     fn public_approval_events_omit_runtime_request_ids_and_server_paths() {
-        let mut raw = br#"data: {"method":"app-server-event","params":{"workspace_id":"workspace-1","message":{"id":77,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","itemId":"item-1","cwd":"/private/server/path","command":"git status"}}}}"#.to_vec();
-        raw.extend_from_slice(b"\n\n");
+        let raw = serde_json::json!({"id": 77, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thread-1", "itemId": "item-1", "cwd": "/private/server/path", "command": "git status"}});
         let approval_id = Uuid::now_v7();
-        let projected = public_approval_frame(&raw, approval_id).expect("approval projection");
-        let text = String::from_utf8(projected.clone()).unwrap();
+        let projected = public_approval_message(&raw, approval_id).expect("approval projection");
+        let text = projected.to_string();
         assert!(!text.contains("/private/server/path"));
         assert!(!text.contains("\"id\":77"));
 
-        let payload = projected
-            .strip_prefix(b"data: ")
-            .and_then(|value| value.strip_suffix(b"\n\n"))
-            .unwrap();
-        let value: Value = serde_json::from_slice(payload).unwrap();
+        let value = projected;
         assert_eq!(
-            value.pointer("/params/message/method").unwrap(),
+            value.pointer("/method").unwrap(),
             "platform/approvalRequested"
         );
         assert_eq!(
-            value.pointer("/params/message/params/approvalId").unwrap(),
+            value.pointer("/params/approvalId").unwrap(),
             &Value::String(approval_id.to_string())
         );
         assert_eq!(
-            value
-                .pointer("/params/message/params/requestMethod")
-                .unwrap(),
+            value.pointer("/params/requestMethod").unwrap(),
             "item/commandExecution/requestApproval"
         );
         assert_eq!(
-            value
-                .pointer("/params/message/params/requestParams")
-                .unwrap(),
+            value.pointer("/params/requestParams").unwrap(),
             &serde_json::json!({"threadId": "thread-1", "itemId": "item-1"})
         );
         assert!(!text.contains("git status"));
@@ -1027,57 +935,38 @@ mod tests {
 
     #[test]
     fn public_mcp_elicitation_events_are_safe_approval_projections() {
-        let mut raw = br#"data: {"method":"app-server-event","params":{"workspace_id":"workspace-1","message":{"id":88,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"map_utils","mode":"url","_meta":{"secret":"do-not-project","path":"/private/server/path"},"message":"A maps provider and API key are required. Configure Mapbox or Google in this app; the selected provider will be saved globally and reused.","url":"http://127.0.0.1:43123/one-time-token","elicitationId":"runtime-secret-id"}}}}"#.to_vec();
-        raw.extend_from_slice(b"\n\n");
+        let raw = serde_json::json!({"id": 88, "method": "mcpServer/elicitation/request", "params": {"threadId": "thread-1", "turnId": "turn-1", "serverName": "map_utils", "mode": "url", "_meta": {"secret": "do-not-project", "path": "/private/server/path"}, "message": "A maps provider and API key are required. Configure Mapbox or Google in this app; the selected provider will be saved globally and reused.", "url": "http://127.0.0.1:43123/one-time-token", "elicitationId": "runtime-secret-id"}});
         let approval_id = Uuid::now_v7();
-        let projected = public_approval_frame(&raw, approval_id).expect("approval projection");
-        let text = String::from_utf8(projected.clone()).unwrap();
+        let projected = public_approval_message(&raw, approval_id).expect("approval projection");
+        let text = projected.to_string();
         assert!(!text.contains("do-not-project"));
         assert!(!text.contains("/private/server/path"));
         assert!(!text.contains("\"id\":88"));
 
-        let payload = projected
-            .strip_prefix(b"data: ")
-            .and_then(|value| value.strip_suffix(b"\n\n"))
-            .unwrap();
-        let value: Value = serde_json::from_slice(payload).unwrap();
+        let value = projected;
         assert_eq!(
-            value
-                .pointer("/params/message/params/requestMethod")
-                .unwrap(),
+            value.pointer("/params/requestMethod").unwrap(),
             "mcpServer/elicitation/request"
         );
+        assert_eq!(value.pointer("/params/requestParams/mode").unwrap(), "url");
         assert_eq!(
             value
-                .pointer("/params/message/params/requestParams/mode")
-                .unwrap(),
-            "url"
-        );
-        assert_eq!(
-            value
-                .pointer("/params/message/params/requestParams/credentialKind")
+                .pointer("/params/requestParams/credentialKind")
                 .unwrap(),
             "maps"
         );
-        assert!(value
-            .pointer("/params/message/params/requestParams/serverName")
-            .is_none());
-        assert!(value
-            .pointer("/params/message/params/requestParams/message")
-            .is_none());
-        assert!(value
-            .pointer("/params/message/params/requestParams/url")
-            .is_none());
+        assert!(value.pointer("/params/requestParams/serverName").is_none());
+        assert!(value.pointer("/params/requestParams/message").is_none());
+        assert!(value.pointer("/params/requestParams/url").is_none());
         assert!(!text.contains("one-time-token"));
         assert!(!text.contains("runtime-secret-id"));
     }
 
     #[test]
     fn public_mcp_form_event_is_notification_not_schema_recovery_state() {
-        let mut raw = br#"data: {"method":"app-server-event","params":{"workspace_id":"workspace-1","message":{"id":89,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"supply_chain_data","mode":"form","message":"Provide route inputs","requestedSchema":{"type":"object","properties":{"secret_business_value":{"type":"string"}},"required":["secret_business_value"]}}}}}"#.to_vec();
-        raw.extend_from_slice(b"\n\n");
-        let projected = public_approval_frame(&raw, Uuid::now_v7()).expect("form projection");
-        let text = String::from_utf8(projected).unwrap();
+        let raw = serde_json::json!({"id": 89, "method": "mcpServer/elicitation/request", "params": {"threadId": "thread-1", "turnId": "turn-1", "serverName": "supply_chain_data", "mode": "form", "message": "Provide route inputs", "requestedSchema": {"type": "object", "properties": {"secret_business_value": {"type": "string"}}, "required": ["secret_business_value"]}}});
+        let projected = public_approval_message(&raw, Uuid::now_v7()).expect("form projection");
+        let text = projected.to_string();
         assert!(text.contains("\"mode\":\"form\""));
         assert!(!text.contains("Provide route inputs"));
         assert!(!text.contains("supply_chain_data"));
@@ -1105,8 +994,7 @@ mod tests {
 
     #[test]
     fn public_resolution_uses_platform_identity_and_omits_runtime_request_id() {
-        let mut raw = br#"data: {"method":"app-server-event","params":{"workspace_id":"workspace-1","message":{"method":"serverRequest/resolved","params":{"threadId":"runtime-thread","requestId":"runtime-secret-77","mode":"https://example.invalid/token?secret=do-not-project"}}}}"#.to_vec();
-        raw.extend_from_slice(b"\n\n");
+        let raw = serde_json::json!({"method": "serverRequest/resolved", "params": {"threadId": "runtime-thread", "requestId": "runtime-secret-77", "mode": "https://example.invalid/token?secret=do-not-project"}});
         assert_eq!(
             runtime_resolved_request(&raw).unwrap(),
             Some((
@@ -1116,60 +1004,35 @@ mod tests {
         );
 
         let approval_id = Uuid::now_v7();
-        let projected = public_resolved_approval_frame(
-            &raw,
-            &ResolvedApproval {
-                approval_id,
-                thread_id: "platform-thread".to_string(),
-                turn_id: Some("platform-turn".to_string()),
-                item_id: Some("platform-item".to_string()),
-                request_type: "item/commandExecution/requestApproval".to_string(),
-                request_mode: Some(ResolvedApprovalRequestMode::Url),
-                outcome: open_web_codex_approval_service::ApprovalOutcome::Accepted,
-            },
-        )
-        .expect("approval resolution projection");
-        let text = String::from_utf8(projected.clone()).unwrap();
+        let projected = public_resolved_approval_message(&ResolvedApproval {
+            approval_id,
+            thread_id: "platform-thread".to_string(),
+            turn_id: Some("platform-turn".to_string()),
+            item_id: Some("platform-item".to_string()),
+            request_type: "item/commandExecution/requestApproval".to_string(),
+            request_mode: Some(ResolvedApprovalRequestMode::Url),
+            outcome: open_web_codex_approval_service::ApprovalOutcome::Accepted,
+        });
+        let text = projected.to_string();
         assert!(!text.contains("runtime-secret-77"));
         assert!(!text.contains("runtime-thread"));
         assert!(!text.contains("example.invalid"));
         assert!(!text.contains("token?secret"));
         assert!(!text.contains("do-not-project"));
 
-        let payload = projected
-            .strip_prefix(b"data: ")
-            .and_then(|value| value.strip_suffix(b"\n\n"))
-            .unwrap();
-        let value: Value = serde_json::from_slice(payload).unwrap();
+        let value = projected;
+        assert_eq!(value.pointer("/method").unwrap(), "serverRequest/resolved");
         assert_eq!(
-            value.pointer("/params/message/method").unwrap(),
-            "serverRequest/resolved"
-        );
-        assert_eq!(
-            value.pointer("/params/message/params/requestId").unwrap(),
+            value.pointer("/params/requestId").unwrap(),
             &Value::String(approval_id.to_string())
         );
         assert_eq!(
-            value.pointer("/params/message/params/threadId").unwrap(),
+            value.pointer("/params/threadId").unwrap(),
             "platform-thread"
         );
-        assert_eq!(
-            value.pointer("/params/message/params/turnId").unwrap(),
-            "platform-turn"
-        );
-        assert_eq!(
-            value.pointer("/params/message/params/itemId").unwrap(),
-            "platform-item"
-        );
-        assert_eq!(
-            value
-                .pointer("/params/message/params/approvalStatus")
-                .unwrap(),
-            "accepted"
-        );
-        assert_eq!(
-            value.pointer("/params/message/params/requestMode").unwrap(),
-            "url"
-        );
+        assert_eq!(value.pointer("/params/turnId").unwrap(), "platform-turn");
+        assert_eq!(value.pointer("/params/itemId").unwrap(), "platform-item");
+        assert_eq!(value.pointer("/params/approvalStatus").unwrap(), "accepted");
+        assert_eq!(value.pointer("/params/requestMode").unwrap(), "url");
     }
 }

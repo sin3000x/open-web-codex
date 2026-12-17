@@ -319,6 +319,9 @@ neutral directory 作为 app-server process cwd，初启与 restart 共用该目
 后直接渲染 `WebApp`。仓库没有 desktop/Tauri Runtime，源码中也没有 `@tauri-apps/*` specifier
 或对应 browser shim；`src` 与 `browser` 下的 non-test 文件都在该入口的 import graph 内，
 浏览器通过 `PlatformClient` 访问平台。该类整体进入生产包，新增方法应有明确的调用方和合同测试。
+Adapter 通过进程内 `RuntimeEvent` 传递 Runtime 实例、Workspace、原生消息和可选子 Thread 身份。
+Server 先按实例核销过期审批，再捕获或解析当前请求。审批通知仅投影平台标识和允许的字段，
+与普通事件共用持久化、广播路径。原生消息和身份附加信息不直接发给浏览器。
 命令输出由 Codex Thread 的 Item 投影，平台不提供独立 Workspace 终端或浏览器启动脚本。
 已应用迁移中的 `terminal_sessions` 和 `browser_workspace_preferences` 不再接收写入。
 删除 Workspace 前仍检查已有活动终端记录。

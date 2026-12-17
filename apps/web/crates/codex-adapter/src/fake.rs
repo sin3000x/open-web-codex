@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use crate::{
     AdapterError, AuthorizedWorkspace, CanceledProfileLogin, CodexAdapter, HealthStatus,
-    ProfileLoginStatus, ProfileMutation, ProfileQuery, ReviewTarget, StartedProfileLogin,
-    StartedThread, TurnOptions,
+    ProfileLoginStatus, ProfileMutation, ProfileQuery, ReviewTarget, RuntimeEvent,
+    StartedProfileLogin, StartedThread, TurnOptions,
 };
 /// A tracked mock thread for list/show responses.
 #[derive(Clone)]
@@ -29,7 +29,7 @@ struct MockThread {
 struct FakeState {
     threads: Vec<MockThread>,
     /// Events queued by typed operations (e.g. thread/started).
-    pending_events: Vec<Value>,
+    pending_events: Vec<RuntimeEvent>,
     /// Effective Profile configuration returned by the typed config/read path.
     profile_config: Value,
 }
@@ -96,40 +96,6 @@ impl FakeCodexAdapter {
             runtime_instance_id: Uuid::now_v7(),
         }
     }
-
-    /// Helper: push an SSE frame event and notify the event loop.
-    async fn emit(&self, evt: Value) {
-        let mut state = self.state.lock().await;
-        state.pending_events.push(evt);
-        self.notify.notify_one();
-    }
-
-    /// Build a thread/started SSE frame.
-    fn started_event(ws_id: &str, th_id: &str) -> Value {
-        json!({
-            "method": "app-server-event",
-            "params": {
-                "workspace_id": ws_id,
-                "message": {
-                    "method": "thread/started",
-                    "params": { "threadId": th_id },
-                },
-            },
-        })
-    }
-
-    fn completed_event(ws_id: &str, th_id: &str) -> Value {
-        json!({
-            "method": "app-server-event",
-            "params": {
-                "workspace_id": ws_id,
-                "message": {
-                    "method": "thread/completed",
-                    "params": { "threadId": th_id },
-                },
-            },
-        })
-    }
 }
 
 #[async_trait]
@@ -152,15 +118,21 @@ impl CodexAdapter for FakeCodexAdapter {
     ) -> Result<StartedThread, AdapterError> {
         let n = self.counter.fetch_add(1, Ordering::SeqCst);
         let thread_id = format!("mock-thread-{n:04x}");
-        self.state.lock().await.threads.push(MockThread {
+        let mut state = self.state.lock().await;
+        state.threads.push(MockThread {
             id: thread_id.clone(),
             ws_id: workspace.id.clone(),
             status: "active".into(),
             unmaterialized: true,
             updated_at: Utc::now().timestamp_millis(),
         });
-        self.emit(Self::started_event(&workspace.id, &thread_id))
-            .await;
+        state.pending_events.push(RuntimeEvent {
+            runtime_instance_id: self.runtime_instance_id,
+            workspace_id: workspace.id.parse().ok(),
+            thread_identity: None,
+            message: json!({"method":"thread/started","params":{"threadId":thread_id}}),
+        });
+        self.notify.notify_one();
         Ok(StartedThread { thread_id })
     }
 
@@ -528,142 +500,108 @@ impl CodexAdapter for FakeCodexAdapter {
         }))
     }
 
-    async fn subscribe_events(&self, sender: UnboundedSender<Vec<u8>>) -> Result<(), AdapterError> {
+    async fn subscribe_events(
+        &self,
+        sender: UnboundedSender<RuntimeEvent>,
+    ) -> Result<(), AdapterError> {
         let state = self.state.clone();
         let notify = self.notify.clone();
         let counter = self.counter.clone();
         let runtime_instance_id = self.runtime_instance_id;
 
-        tokio::spawn(async move {
-            let mut heartbeat = tokio::time::interval(tokio::time::Duration::from_secs(10));
-            let mut item_timer = tokio::time::interval(tokio::time::Duration::from_secs(8));
-            let mut item_seq: u64 = 0;
-            let mut thread_ticks: HashMap<String, u32> = HashMap::new();
+        let mut heartbeat = tokio::time::interval(tokio::time::Duration::from_secs(10));
+        let mut item_timer = tokio::time::interval(tokio::time::Duration::from_secs(8));
+        let mut item_seq: u64 = 0;
+        let mut thread_ticks: HashMap<String, u32> = HashMap::new();
 
-            // Helper: send an SSE frame
-            let send = |mut data: Value| {
-                if let Some(params) = data.get_mut("params").and_then(Value::as_object_mut) {
-                    params.insert(
-                        "runtime_instance_id".to_string(),
-                        Value::String(runtime_instance_id.to_string()),
-                    );
+        let send = |workspace_id: Option<Uuid>, message| {
+            sender
+                .send(RuntimeEvent {
+                    runtime_instance_id,
+                    workspace_id,
+                    message,
+                    thread_identity: None,
+                })
+                .is_ok()
+        };
+
+        loop {
+            tokio::select! {
+                _ = sender.closed() => break,
+                _ = notify.notified() => {
+                    // Drain pending events
+                    let events = {
+                        let mut s = state.lock().await;
+                        std::mem::take(&mut s.pending_events)
+                    };
+                    for evt in events {
+                        if sender.send(evt).is_err() { return Ok(()); }
+                    }
                 }
-                let frame = format!("data: {}\n\n", data.to_string());
-                let _ = sender.send(frame.into_bytes());
-            };
-
-            loop {
-                tokio::select! {
-                    _ = notify.notified() => {
-                        // Drain pending events
-                        let events = {
-                            let mut s = state.lock().await;
-                            std::mem::take(&mut s.pending_events)
-                        };
-                        for evt in events { send(evt); }
-                    }
-                    _ = heartbeat.tick() => {
-                        let n = counter.fetch_add(1, Ordering::SeqCst);
-                        send(json!({
-                            "method": "app-server-event",
-                            "params": {
-                                "workspace_id": null,
-                                "message": {
-                                    "method": "heartbeat",
-                                    "params": { "seq": n },
-                                },
-                            },
-                        }));
-                    }
-                    _ = item_timer.tick() => {
-                        // For each active thread, emit mock item activity
-                        let threads = {
-                            let s = state.lock().await;
-                            s.threads.iter()
-                                .filter(|t| t.status == "active")
-                                .map(|t| (t.id.clone(), t.ws_id.clone()))
-                                .collect::<Vec<_>>()
-                        };
-                        for (th_id, ws_id) in &threads {
-                            let ticks = thread_ticks.entry(th_id.clone()).or_insert(0);
-                            if *ticks >= 3 {
-                                // Emit thread/completed
-                                send(FakeCodexAdapter::completed_event(ws_id, th_id));
-                                // Mark thread completed in state
-                                {
-                                    let mut s = state.lock().await;
-                                    if let Some(th) = s.threads.iter_mut().find(|t| t.id == *th_id) {
-                                        th.status = "completed".to_string();
-                                    }
+                _ = heartbeat.tick() => {
+                    let n = counter.fetch_add(1, Ordering::SeqCst);
+                    if !send(None, json!({"method": "heartbeat", "params": {"seq": n}})) { break; }
+                }
+                _ = item_timer.tick() => {
+                    // For each active thread, emit mock item activity
+                    let threads = {
+                        let s = state.lock().await;
+                        s.threads.iter()
+                            .filter(|t| t.status == "active")
+                            .map(|t| (t.id.clone(), t.ws_id.clone()))
+                            .collect::<Vec<_>>()
+                    };
+                    for (th_id, ws_id) in &threads {
+                        let ticks = thread_ticks.entry(th_id.clone()).or_insert(0);
+                        if *ticks >= 3 {
+                            // Emit thread/completed
+                            if !send(ws_id.parse().ok(), json!({
+                                "method": "thread/completed", "params": {"threadId": th_id}
+                            })) { return Ok(()); }
+                            // Mark thread completed in state
+                            {
+                                let mut s = state.lock().await;
+                                if let Some(th) = s.threads.iter_mut().find(|t| t.id == *th_id) {
+                                    th.status = "completed".to_string();
                                 }
-                                tracing::info!(thread = %th_id, "mock thread completed after {ticks} ticks");
-                                continue;
                             }
-                            *ticks += 1;
+                            tracing::info!(thread = %th_id, "mock thread completed after {ticks} ticks");
+                            continue;
+                        }
+                        *ticks += 1;
 
-                            item_seq += 1;
-                            let item_id = format!("mock-item-{item_seq:04x}");
+                        item_seq += 1;
+                        let item_id = format!("mock-item-{item_seq:04x}");
 
-                            // Cycle through item types
-                            let item_kind = match item_seq % 4 {
-                                0 => "plan",
-                                1 => "explore",
-                                2 => "tool",
-                                _ => "message",
-                            };
-                            let desc = match item_kind {
-                                "plan" => "Analyzing project structure and dependencies",
-                                "explore" => "Reading source files for context",
-                                "tool" => "Running analysis tools",
-                                _ => "Processing request",
-                            };
+                        // Cycle through item types
+                        let item_kind = match item_seq % 4 {
+                            0 => "plan",
+                            1 => "explore",
+                            2 => "tool",
+                            _ => "message",
+                        };
+                        let desc = match item_kind {
+                            "plan" => "Analyzing project structure and dependencies",
+                            "explore" => "Reading source files for context",
+                            "tool" => "Running analysis tools",
+                            _ => "Processing request",
+                        };
 
-                            send(json!({
-                                "method": "app-server-event",
-                                "params": {
-                                    "workspace_id": ws_id,
-                                    "message": {
-                                        "method": "item/started",
-                                        "params": {
-                                            "threadId": th_id,
-                                            "item": {
-                                                "id": item_id,
-                                                "kind": item_kind,
-                                                "description": desc,
-                                                "status": "in_progress",
-                                            },
-                                        },
-                                    },
-                                },
-                            }));
-
-                            // Mark completed shortly after (simulated by next tick's item)
-                            send(json!({
-                                "method": "app-server-event",
-                                "params": {
-                                    "workspace_id": ws_id,
-                                    "message": {
-                                        "method": "item/completed",
-                                        "params": {
-                                            "threadId": th_id,
-                                            "item": {
-                                                "id": item_id,
-                                                "kind": item_kind,
-                                                "status": "completed",
-                                            },
-                                        },
-                                    },
-                                },
-                            }));
+                        let workspace = ws_id.parse().ok();
+                        for (method, item) in [
+                            ("item/started", json!({"id": item_id, "kind": item_kind,
+                                "description": desc, "status": "in_progress"})),
+                            ("item/completed", json!({"id": item_id, "kind": item_kind,
+                                "status": "completed"})),
+                        ] {
+                            if !send(workspace, json!({
+                                "method": method, "params": {"threadId": th_id, "item": item}
+                            })) { return Ok(()); }
                         }
                     }
                 }
-
-                if sender.is_closed() {
-                    break;
-                }
             }
-        });
+        }
 
         Ok(())
     }

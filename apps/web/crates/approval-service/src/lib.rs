@@ -150,27 +150,6 @@ impl ApprovalService {
     }
 
     /// Persist an approval server request before its projection is broadcast.
-    pub async fn capture_event_frame(
-        &self,
-        frame: &[u8],
-    ) -> Result<Option<Uuid>, ApprovalServiceError> {
-        let payload = frame
-            .strip_prefix(b"data: ")
-            .and_then(|value| value.strip_suffix(b"\n\n"))
-            .ok_or(ApprovalServiceError::Invalid)?;
-        let envelope: Value =
-            serde_json::from_slice(payload).map_err(|_| ApprovalServiceError::Invalid)?;
-        let runtime_instance_id = envelope
-            .pointer("/params/runtime_instance_id")
-            .and_then(Value::as_str)
-            .and_then(|value| Uuid::parse_str(value).ok())
-            .ok_or(ApprovalServiceError::Invalid)?;
-        let message = envelope
-            .pointer("/params/message")
-            .ok_or(ApprovalServiceError::Invalid)?;
-        self.capture_message(runtime_instance_id, message).await
-    }
-
     pub async fn capture_message(
         &self,
         runtime_instance_id: Uuid,

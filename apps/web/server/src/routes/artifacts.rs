@@ -817,38 +817,32 @@ network_planning_report_markdown.v2.md"
         item_id: &str,
         relative_path: &str,
         byte_size: usize,
-    ) -> String {
-        format!(
-            "data: {}\n\n",
-            json!({
-                "method": "app-server-event",
-                "params": {
-                    "workspace_id": workspace_id,
-                    "message": {"method": "item/completed", "params": {
-                        "threadId": "root-thread",
-                        "turnId": "root-turn",
-                        "item": {
-                            "id": item_id,
-                            "type": "mcpToolCall",
-                            "server": "supply_chain",
-                            "tool": "publish_network_planning_report",
-                            "status": "completed",
-                            "error": null,
-                            "result": {"content": [], "structuredContent": {
-                                "summary": "Created report.",
-                                "artifact": {
-                                    "schema": "network_planning_report_markdown.v2",
-                                    "displayName": "Warehouse network planning report",
-                                    "mimeType": "text/markdown",
-                                    "workspaceRelativePath": relative_path,
-                                    "byteSize": byte_size
-                                }
-                            }}
+    ) -> Value {
+        json!({
+            "workspace_id": workspace_id,
+            "message": {"method": "item/completed", "params": {
+                "threadId": "root-thread",
+                "turnId": "root-turn",
+                "item": {
+                    "id": item_id,
+                    "type": "mcpToolCall",
+                    "server": "supply_chain",
+                    "tool": "publish_network_planning_report",
+                    "status": "completed",
+                    "error": null,
+                    "result": {"content": [], "structuredContent": {
+                        "summary": "Created report.",
+                        "artifact": {
+                            "schema": "network_planning_report_markdown.v2",
+                            "displayName": "Warehouse network planning report",
+                            "mimeType": "text/markdown",
+                            "workspaceRelativePath": relative_path,
+                            "byteSize": byte_size
                         }
                     }}
                 }
-            })
-        )
+            }}
+        })
     }
 
     fn child_final_item_frame(
@@ -858,21 +852,15 @@ network_planning_report_markdown.v2.md"
         item_id: &str,
         relative_path: &str,
         byte_size: usize,
-    ) -> String {
-        let root = final_item_frame(workspace_id, item_id, relative_path, byte_size);
-        let mut value: Value = serde_json::from_str(
-            root.strip_prefix("data: ")
-                .and_then(|value| value.strip_suffix("\n\n"))
-                .expect("final item frame"),
-        )
-        .expect("final item JSON");
+    ) -> Value {
+        let mut value = final_item_frame(workspace_id, item_id, relative_path, byte_size);
         let params = value
-            .pointer_mut("/params/message/params")
+            .pointer_mut("/message/params")
             .and_then(Value::as_object_mut)
             .expect("final item params");
         params.insert("threadId".to_string(), json!(thread_id));
         params.insert("turnId".to_string(), json!(turn_id));
-        value["params"]["thread_identity"] = json!({"Resolved": {
+        value["thread_identity"] = json!({"Resolved": {
             "thread_id": thread_id,
             "parent_thread_id": "root-thread",
             "source_kind": "thread_spawn",
@@ -880,7 +868,7 @@ network_planning_report_markdown.v2.md"
             "agent_nickname": "Network",
             "agent_role": "network_agent"
         }});
-        format!("data: {value}\n\n")
+        value
     }
 
     #[tokio::test]
@@ -1072,32 +1060,27 @@ network_planning_report_markdown.v2.md"
         .await
         .unwrap();
 
-        let intermediate = final_item_frame(
+        let mut intermediate = final_item_frame(
             workspace_id,
             "intermediate-item",
             "deliverables/report.md",
             valid.len(),
-        )
-        .replace(
-            "publish_network_planning_report",
-            "compare_network_scenarios",
         );
-        let intermediate = crate::event_projection::persist_frame(intermediate.as_bytes(), &pool)
+        intermediate["message"]["params"]["item"]["tool"] = json!("compare_network_scenarios");
+        let intermediate = crate::event_projection::persist_frame(&intermediate, &pool)
             .await
             .unwrap()
             .unwrap();
         assert!(intermediate.pending_artifact_ids.is_empty());
-        let invalid = final_item_frame(
+        let mut invalid = final_item_frame(
             workspace_id,
             "invalid-item",
             "deliverables/report.md",
             valid.len(),
-        )
-        .replace(
-            "Warehouse network planning report",
-            "Unexpected report title",
         );
-        let invalid = crate::event_projection::persist_frame(invalid.as_bytes(), &pool)
+        invalid["message"]["params"]["item"]["result"]["structuredContent"]["artifact"]
+            ["displayName"] = json!("Unexpected report title");
+        let invalid = crate::event_projection::persist_frame(&invalid, &pool)
             .await
             .unwrap()
             .unwrap();
@@ -1126,13 +1109,13 @@ network_planning_report_markdown.v2.md"
             "deliverables/report.md",
             valid.len(),
         );
-        let first = crate::event_projection::persist_frame(frame.as_bytes(), &pool)
+        let first = crate::event_projection::persist_frame(&frame, &pool)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(first.pending_artifact_ids.len(), 1);
         assert!(!String::from_utf8_lossy(&first.payload).contains("deliverables/report.md"));
-        let replay = crate::event_projection::persist_frame(frame.as_bytes(), &pool)
+        let replay = crate::event_projection::persist_frame(&frame, &pool)
             .await
             .unwrap()
             .unwrap();
@@ -1321,7 +1304,7 @@ network_planning_report_markdown.v2.md"
             .unwrap(),
             2
         );
-        let ready_replay = crate::event_projection::persist_frame(frame.as_bytes(), &pool)
+        let ready_replay = crate::event_projection::persist_frame(&frame, &pool)
             .await
             .unwrap()
             .unwrap();
@@ -1495,7 +1478,7 @@ network_planning_report_markdown.v2.md"
             ("escape-item", "../escape.json", "workspace_read_failed"),
         ] {
             let projection = crate::event_projection::persist_frame(
-                final_item_frame(workspace_id, item_id, path, valid.len()).as_bytes(),
+                &final_item_frame(workspace_id, item_id, path, valid.len()),
                 &pool,
             )
             .await
@@ -1603,7 +1586,7 @@ network_planning_report_markdown.v2.md"
         ] {
             assert_eq!(std::fs::read(checkout.root.join(path)).unwrap(), bytes);
             let projection = crate::event_projection::persist_frame(
-                final_item_frame(workspace_id, item_id, path, declared_size).as_bytes(),
+                &final_item_frame(workspace_id, item_id, path, declared_size),
                 &pool,
             )
             .await
@@ -1626,13 +1609,12 @@ network_planning_report_markdown.v2.md"
         }
 
         let restart = crate::event_projection::persist_frame(
-            final_item_frame(
+            &final_item_frame(
                 workspace_id,
                 "restart-item",
                 "deliverables/restart.md",
                 valid.len(),
-            )
-            .as_bytes(),
+            ),
             &pool,
         )
         .await
@@ -1743,7 +1725,7 @@ network_planning_report_markdown.v2.md"
             child_relative_path,
             valid.len(),
         );
-        let child_first = crate::event_projection::persist_frame(child_frame.as_bytes(), &pool)
+        let child_first = crate::event_projection::persist_frame(&child_frame, &pool)
             .await
             .unwrap()
             .unwrap();
@@ -1760,7 +1742,7 @@ network_planning_report_markdown.v2.md"
             .unwrap(),
             "network_agent"
         );
-        let child_replay = crate::event_projection::persist_frame(child_frame.as_bytes(), &pool)
+        let child_replay = crate::event_projection::persist_frame(&child_frame, &pool)
             .await
             .unwrap()
             .unwrap();

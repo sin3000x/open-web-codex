@@ -151,6 +151,15 @@ pub enum RuntimeThreadIdentitySidecar {
     Unavailable { thread_id: String },
 }
 
+/// Internal channel only. Runtime payloads must pass approval and projection
+/// boundaries before anything can be sent to a browser.
+pub struct RuntimeEvent {
+    pub runtime_instance_id: Uuid,
+    pub workspace_id: Option<Uuid>,
+    pub message: Value,
+    pub thread_identity: Option<RuntimeThreadIdentitySidecar>,
+}
+
 /// Stable result of starting a Codex Thread in an authorized workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartedThread {
@@ -426,10 +435,10 @@ pub trait CodexAdapter: Send + Sync {
     ) -> Result<Value, AdapterError>;
 
     /// Subscribe to the internal app-server event stream. The implementor sends
-    /// frames through `sender` and returns when the subscription ends.
+    /// events through `sender` and returns when the subscription ends.
     async fn subscribe_events(
         &self,
-        sender: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+        sender: tokio::sync::mpsc::UnboundedSender<RuntimeEvent>,
     ) -> Result<(), AdapterError>;
 }
 
@@ -437,6 +446,42 @@ pub trait CodexAdapter: Send + Sync {
 mod tests {
     use super::{AdapterError, RuntimeFailureClass};
     use open_web_codex_profile_host::ProfileHostError;
+
+    #[tokio::test]
+    async fn subscription_preserves_instance_and_workspace_and_stops_on_disconnect() {
+        use super::{fake::FakeCodexAdapter, AuthorizedWorkspace, CodexAdapter};
+        let adapter = FakeCodexAdapter::new();
+        let id = uuid::Uuid::now_v7();
+        let workspace = AuthorizedWorkspace {
+            id: id.to_string(),
+            root: std::env::temp_dir(),
+        };
+        let started = adapter.start_thread(&workspace, None).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let receive = async {
+            while let Some(event) = rx.recv().await {
+                let event: super::RuntimeEvent = event;
+                if event.message["method"] == "thread/started" {
+                    assert_eq!(
+                        event.runtime_instance_id,
+                        adapter.runtime_instance_id().await
+                    );
+                    assert_eq!(event.workspace_id, Some(id));
+                    assert_eq!(event.message["params"]["threadId"], started.thread_id);
+                    assert!(event.thread_identity.is_none());
+                    drop(rx);
+                    return;
+                }
+            }
+            panic!("stream closed before Thread start");
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let (result, ()) = tokio::join!(adapter.subscribe_events(tx), receive);
+            result.unwrap();
+        })
+        .await
+        .expect("subscription did not terminate");
+    }
 
     fn rejected(code: Option<i64>) -> AdapterError {
         AdapterError::ProfileHost(ProfileHostError::Rpc {
