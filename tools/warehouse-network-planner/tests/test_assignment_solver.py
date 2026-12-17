@@ -59,6 +59,15 @@ def test_assignment_solver_selects_the_requested_objective() -> None:
     assert {row.warehouse_id for row in result.rows} == {"center-a", "cross-b"}
 
 
+def test_empty_recorded_assignment_never_optimizes_available_routes() -> None:
+    case = network_case()
+    result = solve_current_assignment(
+        case.demand, case.warehouses, [], route_matrix(case), complete_cost_matrix(case), "min_cost"
+    )
+    assert result.unassigned_demand == result.total_demand
+    assert all(row.reason == "current_assignment_missing" and row.warehouse_id is None for row in result.rows)
+
+
 def test_current_assignment_is_evaluated_without_reoptimization() -> None:
     case = network_case()
     current = [

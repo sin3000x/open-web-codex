@@ -52,6 +52,7 @@ from supply_chain_planner.network.solver import (
     compare_assignments,
     coverage_metrics,
     preload_solver,
+    service_from_coverage,
     service_metrics,
     solve_assignment,
     solve_p_median_stage,
@@ -568,6 +569,7 @@ def solve_p_median(
             all_optimal
             and (isinstance(opening_policy, ExactOpeningPolicy) or minimum_number_to_open_proven)
         )
+        solution_coverage = coverage_metrics(selected_solution.assignment, sorted(set(service_targets)))
         solution = PMedianSolution(
             status="optimal" if proven else "feasible",
             active_warehouse_ids=selected_solution.active_warehouse_ids,
@@ -576,7 +578,7 @@ def solve_p_median(
             assignment=selected_solution.assignment,
             objective_value=selected_solution.objective_value,
             cost=summarize_assignment_cost(selected_solution.assignment, costs),
-            service=service_metrics(selected_solution.assignment, sorted(set(service_targets))),
+            service=service_from_coverage(solution_coverage),
             optimality="proven" if proven else "feasible_only",
             opening_policy=opening_policy,
             selected_number_to_open=selected_number_to_open,
@@ -590,7 +592,6 @@ def solve_p_median(
             ),
             input_identity=input_identity,
         )
-        solution_coverage = coverage_metrics(selected_solution.assignment, sorted(set(service_targets)))
     summary = (
         f"p-median status is {solution.status}; active warehouses "
         f"{len(solution.active_warehouse_ids)}, opened "

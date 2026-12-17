@@ -40,7 +40,7 @@ from supply_chain_planner.network.optimization_models import (
 from supply_chain_planner.network.solver import (
     compare_assignments,
     coverage_metrics,
-    service_metrics,
+    service_from_coverage,
     solve_assignment,
     solve_current_assignment,
     summarize_assignment_cost,
@@ -265,7 +265,7 @@ def evaluate_network_baseline(
         label=label,
         active_warehouse_ids=sorted(active_ids),
         assignment=assignment,
-        service=service_metrics(assignment, ordered_targets),
+        service=service_from_coverage(coverage),
         coverage=coverage,
         cost=summarize_assignment_cost(assignment, costs) if costs is not None else None,
         notice_code=None,

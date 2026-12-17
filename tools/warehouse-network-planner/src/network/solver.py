@@ -86,14 +86,13 @@ def _total_unit_cost(
     costs: dict[tuple[str, str, str], float],
     warehouse: WarehouseRecord,
     demand_city_id: str,
-    upstream_center_id: str | None = None,
 ) -> float | None:
     last_mile = costs.get((warehouse.warehouse_id, demand_city_id, "last_mile"))
     if last_mile is None:
         return None
     if warehouse.warehouse_type != "cross_docking":
         return last_mile
-    upstream = upstream_center_id or warehouse.upstream_center_id
+    upstream = warehouse.upstream_center_id
     if upstream is None:
         return None
     linehaul = costs.get((upstream, warehouse.warehouse_id, "linehaul"))
@@ -123,75 +122,21 @@ def solve_assignment(
     objective: AssignmentObjective,
     active_warehouse_ids: set[str],
 ) -> AssignmentResult:
-    demand_rows = sorted(demand, key=lambda row: row.city_id)
-    warehouse_rows = sorted(
-        (warehouse for warehouse in warehouses if warehouse.warehouse_id in active_warehouse_ids),
-        key=lambda row: row.warehouse_id,
+    active = sorted(
+        (w for w in warehouses if w.warehouse_id in active_warehouse_ids),
+        key=lambda w: w.warehouse_id,
     )
-    if not warehouse_rows:
+    if not active:
         raise ValueError("assignment_requires_active_warehouse")
-    _validate_warehouse_upstreams(warehouse_rows)
-    routes = _route_index(route_matrix)
-    costs = _cost_index(cost_matrix) if cost_matrix is not None else {}
-    rows: list[AssignmentRow] = []
-    unassigned = 0
-    for city in demand_rows:
-        choices = []
-        for warehouse in warehouse_rows:
-            if (
-                warehouse.upstream_center_id
-                and warehouse.upstream_center_id not in active_warehouse_ids
-            ):
-                continue
-            route = routes.get((warehouse.warehouse_id, city.city_id, "last_mile"))
-            if route is None or route.status != "ready":
-                continue
-            cost = _total_unit_cost(costs, warehouse, city.city_id)
-            if objective == "min_cost" and cost is None:
-                continue
-            choices.append(
-                (
-                    cost if objective == "min_cost" else route.duration_hours,
-                    route.duration_hours,
-                    warehouse.warehouse_id,
-                    route.distance_km,
-                    cost,
-                )
-            )
-        if not choices:
-            rows.append(
-                AssignmentRow(
-                    demand_city_id=city.city_id,
-                    warehouse_id=None,
-                    demand_quantity=city.demand_quantity,
-                    reason="no_ready_route_or_cost",
-                )
-            )
-            unassigned += city.demand_quantity
-            continue
-        _, duration, warehouse_id, distance, cost = min(choices)
-        rows.append(
-            AssignmentRow(
-                demand_city_id=city.city_id,
-                warehouse_id=warehouse_id,
-                upstream_center_id=next(
-                    warehouse.upstream_center_id
-                    for warehouse in warehouse_rows
-                    if warehouse.warehouse_id == warehouse_id
-                ),
-                demand_quantity=city.demand_quantity,
-                distance_km=distance,
-                duration_hours=duration,
-                cost=cost,
-            )
-        )
-    total = sum(city.demand_quantity for city in demand_rows)
-    return AssignmentResult(
-        objective=objective,
-        rows=rows,
-        total_demand=total,
-        unassigned_demand=unassigned,
-    )
+    _validate_warehouse_upstreams(active)
+    eligible = [w for w in active if not w.upstream_center_id or w.upstream_center_id in active_warehouse_ids]
+    return _assign(demand, eligible, route_matrix, cost_matrix, objective)
+
+
+@dataclass(frozen=True)
+class _RecordedAssignments:
+    warehouses: dict[str, WarehouseRecord]
+    assignments: dict[str, CurrentAssignmentRecord]
 
 
 def solve_current_assignment(
@@ -203,77 +148,82 @@ def solve_current_assignment(
     objective: AssignmentObjective,
 ) -> AssignmentResult:
     """Evaluate the recorded assignment without silently re-optimizing it."""
-    demand_rows = sorted(demand, key=lambda row: row.city_id)
-    warehouses_by_id = {warehouse.warehouse_id: warehouse for warehouse in warehouses}
-    _validate_warehouse_upstreams(warehouses_by_id.values())
-    assignments_by_city = {
-        assignment.demand_city_id: assignment for assignment in current_assignments
-    }
+    by_id = {w.warehouse_id: w for w in warehouses}
+    _validate_warehouse_upstreams(by_id.values())
+    recorded = {row.demand_city_id: row for row in current_assignments}
+    return _assign(demand, _RecordedAssignments(by_id, recorded), route_matrix, cost_matrix, objective)
+
+
+def _assign(
+    demand: Iterable[DemandCityRecord],
+    source: list[WarehouseRecord] | _RecordedAssignments,
+    route_matrix: RouteMatrix,
+    cost_matrix: CostMatrix | None,
+    objective: AssignmentObjective,
+) -> AssignmentResult:
     routes = _route_index(route_matrix)
     costs = _cost_index(cost_matrix) if cost_matrix is not None else {}
     rows: list[AssignmentRow] = []
-    unassigned = 0
-    for city in demand_rows:
-        current = assignments_by_city.get(city.city_id)
-        warehouse = warehouses_by_id.get(current.serving_warehouse_id) if current else None
-        route = (
-            routes.get((warehouse.warehouse_id, city.city_id, "last_mile"))
-            if warehouse is not None
-            else None
-        )
-        current_upstream = current.upstream_center_id if current else None
-        if (
-            warehouse is not None
-            and current_upstream is not None
-            and current_upstream != warehouse.upstream_center_id
-        ):
-            raise ValueError(
-                f"current_assignment_upstream_mismatch:{city.city_id}:"
-                f"{current_upstream}:{warehouse.upstream_center_id}"
-            )
-        cost = (
-            _total_unit_cost(costs, warehouse, city.city_id, warehouse.upstream_center_id)
-            if warehouse is not None
-            else None
-        )
-        if current is None:
-            reason = "current_assignment_missing"
-        elif warehouse is None:
-            reason = "current_warehouse_missing"
-        elif route is None or route.status != "ready":
-            reason = "current_route_missing"
-        elif objective == "min_cost" and cost is None:
-            reason = "current_cost_missing"
+    total = unassigned = 0
+    for city in sorted(demand, key=lambda row: row.city_id):
+        city_id = city.city_id
+        total += city.demand_quantity
+        reason = None
+        warehouse = route = cost = None
+        if isinstance(source, _RecordedAssignments):
+            # Even an empty recorded set must never trigger optimization.
+            current = source.assignments.get(city_id)
+            warehouse = source.warehouses.get(current.serving_warehouse_id) if current else None
+            if current is None:
+                reason = "current_assignment_missing"
+            elif warehouse is None:
+                reason = "current_warehouse_missing"
+            else:
+                upstream = current.upstream_center_id
+                if upstream is not None and upstream != warehouse.upstream_center_id:
+                    raise ValueError(
+                        f"current_assignment_upstream_mismatch:{city_id}:"
+                        f"{upstream}:{warehouse.upstream_center_id}"
+                    )
+                route = routes.get((warehouse.warehouse_id, city_id, "last_mile"))
+                if route is None:
+                    reason = "current_route_missing"
+                elif costs:
+                    cost = _total_unit_cost(costs, warehouse, city_id)
+                if route is not None and objective == "min_cost" and cost is None:
+                    reason = "current_cost_missing"
+                    route = None
         else:
-            rows.append(
-                AssignmentRow(
-                    demand_city_id=city.city_id,
-                    warehouse_id=warehouse.warehouse_id,
-                    upstream_center_id=warehouse.upstream_center_id,
-                    demand_quantity=city.demand_quantity,
-                    distance_km=route.distance_km,
-                    duration_hours=route.duration_hours,
-                    cost=cost,
-                )
-            )
-            continue
+            best = None
+            for candidate in source:
+                candidate_route = routes.get((candidate.warehouse_id, city_id, "last_mile"))
+                if candidate_route is None:
+                    continue
+                price = _total_unit_cost(costs, candidate, city_id) if costs else None
+                if objective == "min_cost" and price is None:
+                    continue
+                duration = candidate_route.duration_hours
+                key = (price if objective == "min_cost" else duration, duration, candidate.warehouse_id)
+                if best is None or key < best:
+                    best, warehouse, route, cost = key, candidate, candidate_route, price
+            if best is None:
+                reason = "no_ready_route_or_cost"
+        if reason:
+            unassigned += city.demand_quantity
         rows.append(
             AssignmentRow(
-                demand_city_id=city.city_id,
-                warehouse_id=warehouse.warehouse_id if warehouse is not None else None,
-                upstream_center_id=(
-                    warehouse.upstream_center_id if warehouse is not None else None
-                ),
+                demand_city_id=city_id,
+                warehouse_id=warehouse.warehouse_id if warehouse else None,
+                upstream_center_id=warehouse.upstream_center_id if warehouse else None,
                 demand_quantity=city.demand_quantity,
+                distance_km=route.distance_km if route else None,
+                duration_hours=route.duration_hours if route else None,
+                cost=cost,
                 reason=reason,
             )
         )
-        unassigned += city.demand_quantity
     return AssignmentResult(
-        objective=objective,
-        rows=rows,
-        total_demand=sum(city.demand_quantity for city in demand_rows),
-        unassigned_demand=unassigned,
+        objective=objective, rows=rows, total_demand=total, unassigned_demand=unassigned
     )
 
 
@@ -281,28 +231,18 @@ def service_metrics(
     assignment: AssignmentResult,
     targets: Iterable[float],
 ) -> list[ServiceMetric]:
-    total = assignment.total_demand
+    return service_from_coverage(coverage_metrics(assignment, targets))
+
+
+def service_from_coverage(coverage: Iterable[CoverageMetricSummary]) -> list[ServiceMetric]:
     return [
         ServiceMetric(
-            target_hours=target,
-            covered_demand=sum(
-                row.demand_quantity
-                for row in assignment.rows
-                if row.duration_hours is not None and row.duration_hours <= target
-            ),
-            total_demand=total,
-            coverage_rate=(
-                sum(
-                    row.demand_quantity
-                    for row in assignment.rows
-                    if row.duration_hours is not None and row.duration_hours <= target
-                )
-                / total
-                if total
-                else 0
-            ),
+            target_hours=row.target_hours,
+            covered_demand=row.covered_demand,
+            total_demand=row.total_demand,
+            coverage_rate=row.demand_weighted_coverage_rate,
         )
-        for target in targets
+        for row in coverage
     ]
 
 
@@ -310,30 +250,25 @@ def coverage_metrics(
     assignment: AssignmentResult,
     targets: Iterable[float],
 ) -> list[CoverageMetricSummary]:
-    """Compute both supported service-coverage denominators from one assignment."""
-
-    target_values = list(targets)
-    total_city_count = len(assignment.rows)
-    demand_by_target = {
-        metric.target_hours: metric for metric in service_metrics(assignment, target_values)
-    }
-    result: list[CoverageMetricSummary] = []
-    for target in target_values:
-        covered_city_count = sum(
-            row.duration_hours is not None and row.duration_hours <= target
-            for row in assignment.rows
-        )
+    """Count cities and sum demand together, preserving target and Decimal addition order."""
+    total = assignment.total_demand
+    count = len(assignment.rows)
+    result = []
+    for target in targets:
+        cities = covered = 0
+        for row in assignment.rows:
+            if row.duration_hours is not None and row.duration_hours <= target:
+                cities += 1
+                covered += row.demand_quantity
         result.append(
             CoverageMetricSummary(
                 target_hours=target,
-                covered_city_count=covered_city_count,
-                total_city_count=total_city_count,
-                city_coverage_rate=(
-                    covered_city_count / total_city_count if total_city_count else 0
-                ),
-                covered_demand=demand_by_target[target].covered_demand,
-                total_demand=demand_by_target[target].total_demand,
-                demand_weighted_coverage_rate=demand_by_target[target].coverage_rate,
+                covered_city_count=cities,
+                total_city_count=count,
+                city_coverage_rate=cities / count if count else 0,
+                covered_demand=covered,
+                total_demand=total,
+                demand_weighted_coverage_rate=covered / total if total else 0,
             )
         )
     return result
