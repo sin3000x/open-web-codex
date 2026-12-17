@@ -7,10 +7,6 @@ import {
 } from "./services/webClient";
 import type {
   CopilotProfileStatus,
-  McpFormContent,
-  McpFormResponseAction,
-  PendingMcpFormSummary,
-  PendingUserInputSummary,
 } from "../browser/types";
 import {
   isPlatformRequestError,
@@ -431,6 +427,73 @@ export function resolveTurnStartedAt(
   return now;
 }
 
+function usePendingRequests<T extends { id: string }, Args extends unknown[]>(
+  threadId: string | null,
+  selected: { current: string | null },
+  log: (level: "error", message: string) => void,
+  api: {
+    byThread: (id: string) => Promise<T[]>;
+    byRun: (id: string) => Promise<T[]>;
+    respond: (id: string, ...args: Args) => Promise<void>;
+  },
+) {
+  const [requests, setRequests] = useState<T[]>([]);
+  const inFlight = useRef(new Set<string>());
+  const [submitting, setSubmitting] = useState(() => new Set<string>());
+  // A resolution may arrive during a list read. Keep the other rows in that response.
+  const pendingRead = useRef<Set<string> | null>(null);
+  const refresh = useCallback(async (runId?: string) => {
+    const threadId = selected.current;
+    if (!threadId) return;
+    const resolved = new Set<string>();
+    pendingRead.current = resolved;
+    try {
+      const rows = await (runId ? api.byRun(runId) : api.byThread(threadId));
+      if (pendingRead.current === resolved && selected.current === threadId) {
+        setRequests(rows.filter((row) => !resolved.has(row.id)));
+      }
+    } catch (error) {
+      if (pendingRead.current === resolved && selected.current === threadId) {
+        log("error", error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      if (pendingRead.current === resolved) pendingRead.current = null;
+    }
+  }, [api, log, selected]);
+
+  useEffect(() => {
+    setRequests([]);
+    void refresh();
+    return () => { pendingRead.current = null; };
+  }, [refresh, threadId]);
+
+  const resolve = useCallback((id: string) => {
+    pendingRead.current?.add(id);
+    setRequests((rows) => rows.filter((row) => row.id !== id));
+  }, []);
+  const submit = useCallback(async (id: string, ...args: Args) => {
+    const ids = inFlight.current;
+    if (ids.has(id) || selected.current !== threadId) return;
+    ids.add(id);
+    setSubmitting(new Set(ids));
+    try {
+      await api.respond(id, ...args);
+      if (selected.current === threadId) resolve(id);
+    } catch (error) {
+      if (selected.current !== threadId) return;
+      if (error && typeof error === "object" && "status" in error && error.status === 409) {
+        await refresh();
+      } else {
+        log("error", error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      ids.delete(id);
+      setSubmitting(new Set(ids));
+    }
+  }, [api, log, refresh, resolve, selected, threadId]);
+  return { requests, submitting, submit, refresh, resolve };
+}
+
 export default function WebApp() {
   console.log('[open-web-codex] build:', '2026-07-12T21:20:00Z');
   const [baseUrl, setBaseUrl] = useState(
@@ -450,16 +513,6 @@ export default function WebApp() {
   const [busy, setBusy] = useState(false);
   const [queuedFollowUps, setQueuedFollowUps] = useState<QueuedFollowUp[]>([]);
   const [steeringFollowUpId, setSteeringFollowUpId] = useState<string | null>(null);
-  const [pendingUserInputsById, setPendingUserInputsById] = useState<Map<string, PendingUserInputSummary>>(
-    () => new Map(),
-  );
-  const [submittingPendingUserInputIds, setSubmittingPendingUserInputIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const [pendingMcpFormsById, setPendingMcpFormsById] = useState<Map<string, PendingMcpFormSummary>>(
-    () => new Map(),
-  );
-  const [submittingMcpFormIds, setSubmittingMcpFormIds] = useState<Set<string>>(() => new Set());
   const [approvalProjectionRevision, setApprovalProjectionRevision] = useState(0);
   const [submittingApprovalIds, setSubmittingApprovalIds] = useState<Set<string>>(
     () => new Set(),
@@ -771,48 +824,6 @@ export default function WebApp() {
   activeThreadIdRef.current = activeThreadId;
   const activeWorkspaceIdRef = useRef(activeWorkspaceId);
   activeWorkspaceIdRef.current = activeWorkspaceId;
-  const pendingUserInputSequence = useRef(0);
-  const pendingMcpFormSequence = useRef(0);
-
-  const refreshPendingUserInputs = useCallback(async (
-    threadId: string | null = activeThreadIdRef.current,
-    runId?: string,
-  ) => {
-    const sequence = ++pendingUserInputSequence.current;
-    if (!threadId && !runId) {
-      setPendingUserInputsById(new Map());
-      return;
-    }
-    try {
-      const requests = runId
-        ? await client.listRunUserInputRequests(runId)
-        : await client.listThreadUserInputRequests(threadId as string);
-      if (sequence !== pendingUserInputSequence.current) return;
-      setPendingUserInputsById(new Map(requests.map((request) => [request.id, request])));
-    } catch {
-      if (sequence === pendingUserInputSequence.current) setPendingUserInputsById(new Map());
-    }
-  }, [client]);
-
-  const refreshPendingMcpForms = useCallback(async (
-    threadId: string | null = activeThreadIdRef.current,
-    runId?: string,
-  ) => {
-    const sequence = ++pendingMcpFormSequence.current;
-    if (!threadId && !runId) {
-      setPendingMcpFormsById(new Map());
-      return;
-    }
-    try {
-      const requests = runId
-        ? await client.listRunMcpFormRequests(runId)
-        : await client.listThreadMcpFormRequests(threadId as string);
-      if (sequence !== pendingMcpFormSequence.current) return;
-      setPendingMcpFormsById(new Map(requests.map((request) => [request.id, request])));
-    } catch {
-      if (sequence === pendingMcpFormSequence.current) setPendingMcpFormsById(new Map());
-    }
-  }, [client]);
 
   const refreshSupervisorOverview = useCallback(async (
     threadId: string | null = activeThreadIdRef.current,
@@ -897,14 +908,6 @@ export default function WebApp() {
   }, [activeThreadId, refreshSupervisorOverview]);
 
   useEffect(() => {
-    void refreshPendingUserInputs(activeThreadId);
-  }, [activeThreadId, refreshPendingUserInputs]);
-
-  useEffect(() => {
-    void refreshPendingMcpForms(activeThreadId);
-  }, [activeThreadId, refreshPendingMcpForms]);
-
-  useEffect(() => {
     // Workspace selection is intentionally workspace-first. A Thread becomes
     // active only after the user selects or creates one, so no transcript or
     // per-Thread runtime state may survive a workspace change.
@@ -914,10 +917,6 @@ export default function WebApp() {
     setActiveThreadId(null);
     setThreadLoading(false);
     resetThreadView();
-    setPendingUserInputsById(new Map());
-    setSubmittingPendingUserInputIds(new Set());
-    setPendingMcpFormsById(new Map());
-    setSubmittingMcpFormIds(new Set());
     setSupervisorOverview(null);
     setSupervisorOverviewLoading(false);
     setSupervisorOverviewError(null);
@@ -950,6 +949,19 @@ export default function WebApp() {
     },
     [],
   );
+
+  const userInputs = usePendingRequests(activeThreadId, activeThreadIdRef, appendLog, useMemo(() => ({
+    byThread: client.listThreadUserInputRequests.bind(client),
+    byRun: client.listRunUserInputRequests.bind(client),
+    respond: client.respondToUserInput.bind(client),
+  }), [client]));
+  const mcpForms = usePendingRequests(activeThreadId, activeThreadIdRef, appendLog, useMemo(() => ({
+    byThread: client.listThreadMcpFormRequests.bind(client),
+    byRun: client.listRunMcpFormRequests.bind(client),
+    respond: client.respondToMcpForm.bind(client),
+  }), [client]));
+  const { refresh: refreshUserInputs, resolve: resolveUserInput } = userInputs;
+  const { refresh: refreshMcpForms, resolve: resolveMcpForm } = mcpForms;
 
   const handleAppEvent = useCallback(
     (event: AppServerEvent): WebEventLogEntry | null => {
@@ -1870,58 +1882,23 @@ export default function WebApp() {
           };
         }
 
-        case "platform/userInputRequested": {
-          const runId = typeof params.runId === "string" ? params.runId : null;
-          const activeThreadId = activeThreadIdRef.current;
-          if (
-            runId
-            && activeThreadId
-            && event.run_id === runId
-            && event.root_thread_id === activeThreadId
-          ) {
-            void refreshPendingUserInputs(activeThreadId, runId);
-          }
-          return null;
-        }
-
-        case "platform/userInputResolved": {
-          const approvalId = typeof params.approvalId === "string" ? params.approvalId : null;
-          if (approvalId) {
-            pendingUserInputSequence.current += 1;
-            setPendingUserInputsById((previous) => {
-              if (!previous.has(approvalId)) return previous;
-              const next = new Map(previous);
-              next.delete(approvalId);
-              return next;
-            });
-          }
-          return null;
-        }
-
+        case "platform/userInputRequested":
         case "platform/mcpFormRequested": {
-          const runId = typeof params.runId === "string" ? params.runId : null;
-          const activeThreadId = activeThreadIdRef.current;
-          if (
-            runId
-            && activeThreadId
-            && event.run_id === runId
-            && event.root_thread_id === activeThreadId
-          ) {
-            void refreshPendingMcpForms(activeThreadId, runId);
+          const { runId } = params;
+          const root = activeThreadIdRef.current;
+          if (typeof runId === "string" && runId && root && event.run_id === runId && event.root_thread_id === root) {
+            const refresh = method === "platform/userInputRequested" ? refreshUserInputs : refreshMcpForms;
+            void refresh(runId);
           }
           return null;
         }
 
+        case "platform/userInputResolved":
         case "platform/mcpFormResolved": {
-          const approvalId = typeof params.approvalId === "string" ? params.approvalId : null;
-          if (approvalId) {
-            pendingMcpFormSequence.current += 1;
-            setPendingMcpFormsById((previous) => {
-              if (!previous.has(approvalId)) return previous;
-              const next = new Map(previous);
-              next.delete(approvalId);
-              return next;
-            });
+          const { approvalId } = params;
+          if (typeof approvalId === "string" && approvalId) {
+            const resolve = method === "platform/userInputResolved" ? resolveUserInput : resolveMcpForm;
+            resolve(approvalId);
           }
           return null;
         }
@@ -1963,7 +1940,7 @@ export default function WebApp() {
         }
       }
     },
-    [client, refreshPendingMcpForms, refreshPendingUserInputs, scheduleSupervisorOverviewRefresh],
+    [client, refreshMcpForms, refreshUserInputs, resolveMcpForm, resolveUserInput, scheduleSupervisorOverviewRefresh],
   );
 
   /* ─── Connection ─── */
@@ -2530,75 +2507,6 @@ export default function WebApp() {
     setQueuedFollowUps((previous) => previous.filter((item) => item.id !== id));
   }, []);
 
-  const submitPendingUserInput = useCallback(async (
-    requestId: string,
-    version: number,
-    answers: Record<string, { answers: string[] }>,
-  ) => {
-    if (submittingPendingUserInputIds.has(requestId)) return;
-    setSubmittingPendingUserInputIds((previous) => new Set(previous).add(requestId));
-    try {
-      await client.respondToUserInput(requestId, version, answers);
-      pendingUserInputSequence.current += 1;
-      setPendingUserInputsById((previous) => {
-        if (!previous.has(requestId)) return previous;
-        const next = new Map(previous);
-        next.delete(requestId);
-        return next;
-      });
-    } catch (error) {
-      const status = error && typeof error === "object" && "status" in error
-        ? (error as { status?: unknown }).status
-        : null;
-      if (status === 409) {
-        await refreshPendingUserInputs(activeThreadIdRef.current);
-      } else {
-        appendLog("error", error instanceof Error ? error.message : String(error));
-      }
-    } finally {
-      setSubmittingPendingUserInputIds((previous) => {
-        const next = new Set(previous);
-        next.delete(requestId);
-        return next;
-      });
-    }
-  }, [appendLog, client, refreshPendingUserInputs, submittingPendingUserInputIds]);
-
-  const submitMcpForm = useCallback(async (
-    requestId: string,
-    version: number,
-    action: McpFormResponseAction,
-    content?: McpFormContent,
-  ) => {
-    if (submittingMcpFormIds.has(requestId)) return;
-    setSubmittingMcpFormIds((previous) => new Set(previous).add(requestId));
-    try {
-      await client.respondToMcpForm(requestId, version, action, content);
-      pendingMcpFormSequence.current += 1;
-      setPendingMcpFormsById((previous) => {
-        if (!previous.has(requestId)) return previous;
-        const next = new Map(previous);
-        next.delete(requestId);
-        return next;
-      });
-    } catch (error) {
-      const status = error && typeof error === "object" && "status" in error
-        ? (error as { status?: unknown }).status
-        : null;
-      if (status === 409) {
-        await refreshPendingMcpForms(activeThreadIdRef.current);
-      } else {
-        appendLog("error", error instanceof Error ? error.message : String(error));
-      }
-    } finally {
-      setSubmittingMcpFormIds((previous) => {
-        const next = new Set(previous);
-        next.delete(requestId);
-        return next;
-      });
-    }
-  }, [appendLog, client, refreshPendingMcpForms, submittingMcpFormIds]);
-
   const resolveApproval = useCallback(async (
     workspaceId: string,
     requestId: number | string,
@@ -2785,14 +2693,6 @@ export default function WebApp() {
 
   /* ─── Render ─── */
 
-  const pendingUserInputRequests = useMemo(
-    () => Array.from(pendingUserInputsById.values()),
-    [pendingUserInputsById],
-  );
-  const pendingMcpFormRequests = useMemo(
-    () => Array.from(pendingMcpFormsById.values()),
-    [pendingMcpFormsById],
-  );
   const activeThread = activeWorkspaceId && activeThreadId
     ? threadsByWorkspace[activeWorkspaceId]?.find((thread) => thread.id === activeThreadId) ?? null
     : null;
@@ -3097,16 +2997,12 @@ export default function WebApp() {
         canSteer={Boolean(activeTurnId) && thinking && !stopping}
         onSteerFollowUp={(id) => { void steerFollowUp(id); }}
         onDeleteFollowUp={deleteFollowUp}
-        pendingUserInputRequests={pendingUserInputRequests}
-        submittingPendingUserInputIds={submittingPendingUserInputIds}
-        onSubmitPendingUserInput={(requestId, version, answers) => {
-          void submitPendingUserInput(requestId, version, answers);
-        }}
-        pendingMcpFormRequests={pendingMcpFormRequests}
-        submittingMcpFormIds={submittingMcpFormIds}
-        onSubmitMcpForm={(requestId, version, action, content) => {
-          void submitMcpForm(requestId, version, action, content);
-        }}
+        pendingUserInputRequests={userInputs.requests}
+        submittingPendingUserInputIds={userInputs.submitting}
+        onSubmitPendingUserInput={userInputs.submit}
+        pendingMcpFormRequests={mcpForms.requests}
+        submittingMcpFormIds={mcpForms.submitting}
+        onSubmitMcpForm={mcpForms.submit}
         busy={busy}
         sendDisabled={
           !activeWorkspaceId

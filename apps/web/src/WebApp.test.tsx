@@ -37,6 +37,7 @@ const client = {
   listThreadUserInputRequests: vi.fn(),
   listRunMcpFormRequests: vi.fn(),
   listThreadMcpFormRequests: vi.fn(),
+  respondToUserInput: vi.fn(),
   respondToMcpForm: vi.fn(),
   startThread: vi.fn(),
   copilotProfileStatus: vi.fn(),
@@ -1051,7 +1052,7 @@ describe("WebApp workspace-first messaging", () => {
         updatedAt: "2026-08-10T00:00:02Z",
       }],
     });
-    client.listRunMcpFormRequests.mockResolvedValue([{
+    const form = {
       id: "approval-mcp-child-1",
       runId: "run-enterprise",
       source: {
@@ -1065,7 +1066,8 @@ describe("WebApp workspace-first messaging", () => {
       state: "pending",
       version: 1,
       createdAt: "2026-08-10T00:00:03Z",
-    }]);
+    } as const;
+    client.listRunMcpFormRequests.mockResolvedValue([form]);
     render(<WebApp />);
 
     fireEvent.click(await screen.findByText("Supervisor case"));
@@ -1093,6 +1095,24 @@ describe("WebApp workspace-first messaging", () => {
     expect(await screen.findByText(/Allow the supply_chain MCP server/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
     expect(client.listRunMcpFormRequests).toHaveBeenCalledWith("run-enterprise");
+
+    // A resolution during a conflict reload must not discard other pending requests.
+    client.respondToMcpForm.mockRejectedValueOnce({ status: 409 });
+    let finishRead!: () => void;
+    client.listThreadMcpFormRequests.mockImplementationOnce(() => new Promise((resolve) => {
+      finishRead = () => resolve([form, { ...form, id: "other", message: "Another request" }]);
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(finishRead).toBeDefined());
+    await act(async () => {
+      appServerEventHandler?.({
+        workspace_id: "workspace-1", run_id: form.runId, root_thread_id: "thread-root",
+        message: { method: "platform/mcpFormResolved", params: { approvalId: form.id, runId: form.runId } },
+      });
+      finishRead();
+    });
+    expect(await screen.findByText("Another request")).toBeTruthy();
+    expect(screen.queryByText(/Allow the supply_chain MCP server/)).toBeNull();
   });
 
   it("rolls back a Provider switch when its model catalog is empty", async () => {
