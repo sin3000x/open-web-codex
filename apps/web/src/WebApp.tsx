@@ -109,13 +109,22 @@ type ThreadInfo = {
   copilot?: CopilotTaskSelection | null;
 };
 
-type ThreadTranscriptCacheEntry = {
-  messages: LogEntry[];
-  updatedAt: number;
-  status: string;
+type TurnView = {
+  threadStatus: string;
   thinking: boolean;
   activeTurnId: string | null;
   turnStartedAt: number | null;
+  stopping: boolean;
+};
+
+const idleTurn: TurnView = {
+  threadStatus: "idle", thinking: false, activeTurnId: null, turnStartedAt: null, stopping: false,
+};
+
+type ThreadTranscriptCacheEntry = {
+  messages: LogEntry[];
+  updatedAt: number;
+  turn: TurnView;
 };
 
 const ACTIVE_WORKSPACE_SESSION_KEY = "open-web-codex:active-workspace:v1";
@@ -439,7 +448,6 @@ export default function WebApp() {
     title: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [stopping, setStopping] = useState(false);
   const [queuedFollowUps, setQueuedFollowUps] = useState<QueuedFollowUp[]>([]);
   const [steeringFollowUpId, setSteeringFollowUpId] = useState<string | null>(null);
   const [pendingUserInputsById, setPendingUserInputsById] = useState<Map<string, PendingUserInputSummary>>(
@@ -459,11 +467,11 @@ export default function WebApp() {
   const [messages, setMessages] = useState<LogEntry[]>([]);
   const [gatewayState, setGatewayState] = useState<GatewayState>("checking");
   const [gatewayVersion, setGatewayVersion] = useState<string | null>(null);
-  const [thinking, setThinking] = useState(false);
-  const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
+  const [turnView, setTurnView] = useState(idleTurn);
+  const { thinking, turnStartedAt, threadStatus, activeTurnId, stopping } = turnView;
+  const running = thinking || threadStatus === "running" || threadStatus === "reconnecting"
+    || threadStatus.startsWith("active");
   const [tokenUsage, setTokenUsage] = useState<ThreadTokenUsage | null>(null);
-  const [threadStatus, setThreadStatus] = useState<string>("idle");
-  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [threadSettings, setThreadSettings] = useState<Record<string, unknown> | null>(null);
   const [supervisorOverview, setSupervisorOverview] =
     useState<SupervisorOverviewData | null>(null);
@@ -731,6 +739,13 @@ export default function WebApp() {
   const commandOutputs = useRef<Map<string, string>>(new Map());
   const commandStartedAt = useRef<Map<string, number>>(new Map());
   const interruptRequestTurnId = useRef<string | null>(null);
+  const resetThreadView = useCallback((entries: LogEntry[] = []) => {
+    setMessages(entries);
+    setTokenUsage(null);
+    setGoal(null);
+    setTurnView(idleTurn);
+    interruptRequestTurnId.current = null;
+  }, []);
   const queueDispatching = useRef(false);
   const threadHydrationSequence = useRef(0);
   // Counts live usage updates so a slower durable usage read cannot replace
@@ -898,25 +913,15 @@ export default function WebApp() {
     threadTranscriptCache.current.clear();
     setActiveThreadId(null);
     setThreadLoading(false);
-    setMessages([]);
-    setQueuedFollowUps([]);
-    setSteeringFollowUpId(null);
+    resetThreadView();
     setPendingUserInputsById(new Map());
     setSubmittingPendingUserInputIds(new Set());
     setPendingMcpFormsById(new Map());
     setSubmittingMcpFormIds(new Set());
-    setTokenUsage(null);
-    setGoal(null);
-    setThinking(false);
-    setTurnStartedAt(null);
-    setThreadStatus("idle");
-    setActiveTurnId(null);
-    setStopping(false);
     setSupervisorOverview(null);
     setSupervisorOverviewLoading(false);
     setSupervisorOverviewError(null);
-    interruptRequestTurnId.current = null;
-  }, [activeWorkspaceId]);
+  }, [activeWorkspaceId, resetThreadView]);
 
   useEffect(() => {
     if (!activeWorkspaceId || !activeThreadId || threadLoading) return;
@@ -925,22 +930,9 @@ export default function WebApp() {
     threadTranscriptCache.current.set(activeThreadId, {
       messages,
       updatedAt: selected?.updatedAt ?? 0,
-      status: threadStatus,
-      thinking,
-      activeTurnId,
-      turnStartedAt,
+      turn: turnView,
     });
-  }, [
-    activeThreadId,
-    activeTurnId,
-    activeWorkspaceId,
-    messages,
-    thinking,
-    threadLoading,
-    threadStatus,
-    threadsByWorkspace,
-    turnStartedAt,
-  ]);
+  }, [activeThreadId, activeWorkspaceId, messages, threadLoading, threadsByWorkspace, turnView]);
 
   const appendLog = useCallback(
     (
@@ -1083,15 +1075,20 @@ export default function WebApp() {
         setMessages((previous) => previous.some((entry) => entry.kind === "connection")
           ? previous.filter((entry) => entry.kind !== "connection")
           : previous);
-        setThreadStatus((previous) => previous === "reconnecting" ? "running" : previous);
+        setTurnView((turn) => turn.threadStatus === "reconnecting"
+          ? { ...turn, threadStatus: "running" } : turn);
       }
 
       switch (method) {
+        case "error":
         case "codex/stderr": {
-          const parsed = parseCodexStderr(params);
+          const parsed = method === "error" ? parseWebAppServerError(params) : parseCodexStderr(params);
           if (!parsed) return null;
-          setThinking(true);
-          setThreadStatus("reconnecting");
+          if (!parsed.recoverable) {
+            setTurnView({ ...idleTurn, threadStatus: "error" });
+            return { level: "error" as const, text: parsed.text };
+          }
+          setTurnView((turn) => ({ ...turn, thinking: true, threadStatus: "reconnecting" }));
           setMessages((previous) => {
             const existing = previous.findIndex((entry) => entry.kind === "connection");
             if (existing < 0) {
@@ -1122,12 +1119,11 @@ export default function WebApp() {
             return null;
           }
           interruptRequestTurnId.current = null;
-          setThinking(true);
-          setTurnStartedAt((previous) => resolveTurnStartedAt(previous));
-          setThreadStatus("running");
-          setActiveTurnId(
-            typeof startedTurnId === "string" && startedTurnId ? startedTurnId : null,
-          );
+          setTurnView((previous) => ({
+            ...previous, thinking: true, threadStatus: "running",
+            activeTurnId: typeof startedTurnId === "string" && startedTurnId ? startedTurnId : null,
+            turnStartedAt: resolveTurnStartedAt(previous.turnStartedAt),
+          }));
           return null;
         }
 
@@ -1136,11 +1132,7 @@ export default function WebApp() {
           // reasoning and tool items, so replacing the transcript here made every
           // execution step disappear as soon as the final answer arrived.
           const completedTurnDurationMs = threadTurnDurationMs(eventTurn ?? params);
-          setThinking(false);
-          setTurnStartedAt(null);
-          setThreadStatus("idle");
-          setActiveTurnId(null);
-          setStopping(false);
+          setTurnView(idleTurn);
           void refreshThreadsRef.current?.(event.workspace_id);
           setMessages((previous) => {
             let turnStartIndex = -1;
@@ -1182,33 +1174,6 @@ export default function WebApp() {
           if (eventTurn?.status === "failed") {
             return { level: "error" as const, text: "The runtime turn failed." };
           }
-          return null;
-        }
-
-        case "error": {
-          const parsed = parseWebAppServerError(params);
-          if (!parsed.recoverable) {
-            setThinking(false);
-            setTurnStartedAt(null);
-            setActiveTurnId(null);
-            setStopping(false);
-            return { level: "error" as const, text: parsed.text };
-          }
-          setThinking(true);
-          setThreadStatus("reconnecting");
-          setMessages((previous) => {
-            const existing = previous.findIndex((entry) => entry.kind === "connection");
-            if (existing < 0) {
-              return [...previous.slice(-199), {
-                id: newLogId(),
-                level: "info" as const,
-                text: parsed.text,
-                kind: "connection" as const,
-                streaming: true,
-              }];
-            }
-            return previous.map((entry, index) => index === existing ? { ...entry, text: parsed.text, streaming: true } : entry);
-          });
           return null;
         }
 
@@ -1698,10 +1663,7 @@ export default function WebApp() {
 
         case "turn/error": {
           const msg = typeof params.message === "string" ? params.message : "Unknown error";
-          setThinking(false);
-          setTurnStartedAt(null);
-          setActiveTurnId(null);
-          setStopping(false);
+          setTurnView({ ...idleTurn, threadStatus: "error" });
           return { level: "error" as const, text: `Turn error: ${msg}` };
         }
 
@@ -1716,33 +1678,20 @@ export default function WebApp() {
           if (type === "active" && statusTurnId === interruptRequestTurnId.current) {
             return null;
           }
-          setThreadStatus(type + flagsStr);
+          const threadStatus = type + flagsStr;
           if (type === "active") {
-            setThinking(true);
-            setTurnStartedAt((previous) => previous ?? Date.now());
-          }
-          if (type === "idle") {
-            setThinking(false);
-            setTurnStartedAt(null);
-            setActiveTurnId(null);
-            setStopping(false);
-          }
-          if (type === "error") {
-            setThinking(false);
-            setTurnStartedAt(null);
-            setActiveTurnId(null);
-            setStopping(false);
-            return { level: "error" as const, text: "Thread error" };
-          }
-          if (type === "systemError") {
-            setThinking(false);
-            setTurnStartedAt(null);
-            setActiveTurnId(null);
-            setStopping(false);
-            return {
+            setTurnView((turn) => ({
+              ...turn, threadStatus, thinking: true, turnStartedAt: turn.turnStartedAt ?? Date.now(),
+            }));
+          } else if (type === "idle" || type === "error" || type === "systemError") {
+            setTurnView({ ...idleTurn, threadStatus });
+            if (type !== "idle") return {
               level: "error" as const,
-              text: "System error. The runtime did not provide any additional error details.",
+              text: type === "error" ? "Thread error"
+                : "System error. The runtime did not provide any additional error details.",
             };
+          } else {
+            setTurnView((turn) => ({ ...turn, threadStatus }));
           }
           return null;
         }
@@ -2295,15 +2244,7 @@ export default function WebApp() {
      activeThreadIdRef.current = temporaryId;
      setActiveThreadId(temporaryId);
      setThreadLoading(false);
-     setMessages([]);
-     setTokenUsage(null);
-     setGoal(null);
-     setThinking(false);
-     setTurnStartedAt(null);
-     setThreadStatus("idle");
-     setActiveTurnId(null);
-     setStopping(false);
-     interruptRequestTurnId.current = null;
+     resetThreadView();
      setThreadsByWorkspace((previous) => {
        const existing = previous[wid] ?? [];
        const pending: ThreadInfo = {
@@ -2387,15 +2328,7 @@ export default function WebApp() {
        activeThreadIdRef.current = tid;
        writeSessionSelection(activeThreadSessionKey(wid), tid);
        setActiveThreadId(tid);
-       setMessages([]);
-       setTokenUsage(null);
-       setGoal(null);
-     setThinking(false);
-     setTurnStartedAt(null);
-     setThreadStatus("idle");
-     setActiveTurnId(null);
-     setStopping(false);
-     interruptRequestTurnId.current = null;
+       resetThreadView();
      }
      await refreshThreads(wid);
      return tid;
@@ -2418,7 +2351,7 @@ export default function WebApp() {
      }));
      return null;
    }
-  }, [activeWorkspaceId, appendLog, client, currentProviderId, providerModels, refreshThreads, selectedProviderModelId]);
+  }, [activeWorkspaceId, appendLog, client, currentProviderId, providerModels, refreshThreads, resetThreadView, selectedProviderModelId]);
 
   const archiveThread = useCallback(async (workspaceId: string, threadId: string) => {
     const thread = (threadsByWorkspace[workspaceId] ?? []).find((candidate) => candidate.id === threadId);
@@ -2434,17 +2367,14 @@ export default function WebApp() {
         activeThreadIdRef.current = null;
         writeSessionSelection(activeThreadSessionKey(workspaceId), null);
         setActiveThreadId(null);
-        setMessages([]);
-        setThreadStatus("idle");
-        setThinking(false);
-        setTurnStartedAt(null);
+        resetThreadView();
       }
     } catch (error) {
       appendLog("error", error instanceof Error ? error.message : String(error));
     } finally {
       setBusy(false);
     }
-  }, [activeThreadId, appendLog, client, threadsByWorkspace]);
+  }, [activeThreadId, appendLog, client, resetThreadView, threadsByWorkspace]);
 
   const sendText = useCallback(async (
     text: string,
@@ -2454,10 +2384,10 @@ export default function WebApp() {
   ) => {
     if (!targetWorkspaceId || !targetThreadId || !text.trim()) return false;
     appendLog("user", text);
-    setThinking(true);
-    setTurnStartedAt(Date.now());
-    setThreadStatus("running");
-    setStopping(false);
+    const selection = threadHydrationSequence.current;
+    const stillSelected = () => activeThreadIdRef.current === targetThreadId
+      && activeWorkspaceIdRef.current === targetWorkspaceId && threadHydrationSequence.current === selection;
+    setTurnView({ ...idleTurn, thinking: true, turnStartedAt: Date.now(), threadStatus: "running" });
     setBusy(true);
     try {
       const selectedModel = providerModels.find((model) => model.id === selectedProviderModelId);
@@ -2477,7 +2407,10 @@ export default function WebApp() {
         ? record.turn as Record<string, unknown>
         : record;
       const turnId = turn?.id ?? record?.turnId ?? record?.turn_id;
-      if (typeof turnId === "string" && turnId) setActiveTurnId(turnId);
+      if (stillSelected() && typeof turnId === "string" && turnId) {
+        setTurnView((current) => current.thinking && !current.activeTurnId
+          ? { ...current, activeTurnId: turnId } : current);
+      }
       const returnedThreadName = normalizeThreadName(
         record?.threadName ?? record?.thread_name,
       );
@@ -2492,10 +2425,8 @@ export default function WebApp() {
       }
       return true;
     } catch (error) {
-      setThinking(false);
-      setTurnStartedAt(null);
-      setThreadStatus("idle");
-      setStopping(false);
+      if (!stillSelected()) return false;
+      setTurnView(idleTurn);
       appendLog("error", error instanceof Error ? error.message : String(error));
       return false;
     } finally {
@@ -2515,10 +2446,6 @@ export default function WebApp() {
       return;
     }
     const selectedMapCardRef = mapCardAttachment?.ref ?? null;
-    const running = thinking
-      || threadStatus === "running"
-      || threadStatus === "reconnecting"
-      || threadStatus.startsWith("active");
     if (running) {
       setDraft("");
       setMapCardAttachment(null);
@@ -2533,12 +2460,12 @@ export default function WebApp() {
     setDraft("");
     setMapCardAttachment(null);
     await sendText(text, activeWorkspaceId, activeThreadId, selectedMapCardRef);
-  }, [activeThreadId, activeWorkspaceId, draft, mapCardAttachment, sendText, startThread, thinking, threadStatus]);
+  }, [activeThreadId, activeWorkspaceId, draft, mapCardAttachment, sendText, startThread, running]);
 
   const stopTurn = useCallback(() => {
     if (!activeWorkspaceId || !activeThreadId || stopping) return;
     interruptRequestTurnId.current = null;
-    setStopping(true);
+    setTurnView((turn) => ({ ...turn, stopping: true }));
   }, [activeThreadId, activeWorkspaceId, stopping]);
 
   useEffect(() => {
@@ -2552,11 +2479,7 @@ export default function WebApp() {
     void client.interruptTurn(activeWorkspaceId, activeThreadId, activeTurnId)
       .then(() => {
         if (interruptRequestTurnId.current !== activeTurnId) return;
-        setThinking(false);
-        setTurnStartedAt(null);
-        setThreadStatus("idle");
-        setActiveTurnId(null);
-        setStopping(false);
+        setTurnView(idleTurn);
         setMessages(finalizeInterruptedTurnEntries);
         setThreadsByWorkspace((previous) => ({
           ...previous,
@@ -2566,17 +2489,14 @@ export default function WebApp() {
         void refreshThreadsRef.current?.(activeWorkspaceId);
       })
       .catch((error) => {
-        if (interruptRequestTurnId.current === activeTurnId) interruptRequestTurnId.current = null;
-        setStopping(false);
+        if (interruptRequestTurnId.current !== activeTurnId) return;
+        interruptRequestTurnId.current = null;
+        setTurnView((turn) => ({ ...turn, stopping: false }));
         appendLog("error", error instanceof Error ? error.message : String(error));
       });
   }, [activeThreadId, activeTurnId, activeWorkspaceId, appendLog, client, stopping]);
 
   useEffect(() => {
-    const running = thinking
-      || threadStatus === "running"
-      || threadStatus === "reconnecting"
-      || threadStatus.startsWith("active");
     const next = queuedFollowUps[0];
     if (running || busy || !next || queueDispatching.current) return;
     queueDispatching.current = true;
@@ -2589,7 +2509,7 @@ export default function WebApp() {
     ).finally(() => {
       queueDispatching.current = false;
     });
-  }, [busy, queuedFollowUps, sendText, thinking, threadStatus]);
+  }, [busy, queuedFollowUps, sendText, running]);
 
   const steerFollowUp = useCallback(async (id: string) => {
     if (!activeWorkspaceId || !activeThreadId || !activeTurnId || steeringFollowUpId) return;
@@ -2724,37 +2644,16 @@ export default function WebApp() {
     // Thread selection is a single visual state transition. Do not let the new
     // transcript inherit live-turn state from the previously selected Thread,
     // otherwise its last historical Turn renders expanded for one frame.
-    setThinking(false);
-    setThreadStatus("idle");
-    setTurnStartedAt(null);
     setActiveThreadId(id);
     const threadProvider = selected?.modelProvider ?? null;
     const threadModel = selected?.model ?? null;
     activeThreadModelSelectionRef.current = threadProvider && threadModel
       ? { threadId: id, providerId: threadProvider, modelId: threadModel }
       : null;
-    if (selected?.creationStatus) {
-      setThreadLoading(false);
-      setMessages([]);
-      setTokenUsage(null);
-      setGoal(null);
-      setActiveTurnId(null);
-      setStopping(false);
-      interruptRequestTurnId.current = null;
-      return;
-    }
-    setThreadLoading(true);
-    setMessages(pendingApprovalsByThread.current.get(id) ?? []);
-    setTokenUsage(null);
-    setGoal(null);
-    setActiveTurnId(null);
-    setStopping(false);
-    interruptRequestTurnId.current = null;
     const wid = activeWorkspaceId;
-    if (!wid) {
-      setThreadLoading(false);
-      return;
-    }
+    resetThreadView(selected?.creationStatus ? [] : pendingApprovalsByThread.current.get(id));
+    setThreadLoading(Boolean(wid && !selected?.creationStatus));
+    if (!wid || selected?.creationStatus) return;
     // Codex replays usage only when a Thread first binds to the app-server
     // process, so an already-bound Thread restores it from the durable
     // projection instead of showing an empty context meter.
@@ -2815,10 +2714,7 @@ export default function WebApp() {
       && cachedTranscript.updatedAt >= (selected?.updatedAt ?? 0)
     ) {
       setMessages(cachedTranscript.messages);
-      setThreadStatus(cachedTranscript.status);
-      setThinking(cachedTranscript.thinking);
-      setActiveTurnId(cachedTranscript.activeTurnId);
-      setTurnStartedAt(cachedTranscript.turnStartedAt);
+      setTurnView({ ...cachedTranscript.turn, stopping: false });
       setThreadLoading(false);
       return;
     }
@@ -2841,8 +2737,6 @@ export default function WebApp() {
       const turns = await client.listThreadTurns(wid, id);
       if (threadHydrationSequence.current !== hydrationSequence) return;
       const statusType = parseThreadStatus(selected?.status);
-      setThreadStatus(statusType);
-      setThinking(["active", "running", "inProgress"].includes(statusType));
       const activeTurn = [...turns].reverse().find((turn) => {
         const turnStatus = turn.status;
         return turnStatus === "inProgress"
@@ -2850,12 +2744,12 @@ export default function WebApp() {
           || (turnStatus && typeof turnStatus === "object"
             && ["inProgress", "running"].includes(String((turnStatus as Record<string, unknown>).type ?? "")));
       });
-      setActiveTurnId(typeof activeTurn?.id === "string" ? activeTurn.id : null);
-      if (activeTurn) {
-        setTurnStartedAt(resolveTurnStartedAt(null, activeTurn.elapsedMs));
-      } else {
-        setTurnStartedAt(null);
-      }
+      setTurnView({
+        threadStatus: statusType, thinking: ["active", "running", "inProgress"].includes(statusType),
+        activeTurnId: typeof activeTurn?.id === "string" ? activeTurn.id : null,
+        turnStartedAt: activeTurn ? resolveTurnStartedAt(null, activeTurn.elapsedMs) : null,
+        stopping: false,
+      });
       const historyThread = {
         id,
         turns,
@@ -2873,7 +2767,7 @@ export default function WebApp() {
       }));
       revealHydratedThread();
     }
-  }, [activeWorkspaceId, client, modelProviders, threadsByWorkspace]);
+  }, [activeWorkspaceId, client, modelProviders, resetThreadView, threadsByWorkspace]);
 
   useEffect(() => {
     const workspaceId = activeWorkspaceId;

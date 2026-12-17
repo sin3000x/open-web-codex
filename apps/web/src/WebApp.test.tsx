@@ -1760,6 +1760,35 @@ describe("WebApp workspace-first messaging", () => {
     }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it.each(["success", "failure"])("ignores a late send %s after switching Threads", async (outcome) => {
+    client.listThreads.mockResolvedValue({
+      data: ["First", "Second"].map((id) => ({ id, name: id, cwd: "/tmp/demo", status: "idle" })),
+    });
+    let settle!: () => void;
+    client.sendUserMessage.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => outcome === "success"
+        ? resolve({ turn: { id: "old-turn" } })
+        : reject(new Error("Old send failed"));
+    }));
+    render(<WebApp />);
+    fireEvent.click(await screen.findByText("First"));
+    const composer = await screen.findByPlaceholderText("Ask Codex to do something...");
+    await waitFor(() => expect((composer as HTMLTextAreaElement).disabled).toBe(false));
+    fireEvent.change(composer, { target: { value: "First request" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(client.sendUserMessage).toHaveBeenCalled());
+    fireEvent.click(screen.getByText("Second"));
+    await waitFor(() => expect(screen.queryByText("正在加载 Thread…")).toBeNull());
+    act(() => appServerEventHandler?.({
+      workspace_id: "workspace-1",
+      message: { method: "turn/started", params: { threadId: "Second", turn: { id: "new-turn" } } },
+    }));
+    await act(async () => { settle(); });
+    expect(screen.queryByText("Old send failed")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(client.interruptTurn).toHaveBeenCalledWith("workspace-1", "Second", "new-turn"));
+  });
+
   it("clears Working and live item state after stopping succeeds", async () => {
     render(<WebApp />);
 
