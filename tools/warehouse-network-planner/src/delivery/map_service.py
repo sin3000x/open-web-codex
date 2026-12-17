@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, TypeVar
 
 from pydantic import Field
 from supply_chain_planner.delivery.models import (
@@ -156,6 +156,35 @@ class NetworkCoverageGeoJson(DeliveryModel):
     features: list[CoverageNetworkMapFeature]
 
 
+Feature = TypeVar("Feature", NetworkMapFeature, CoverageNetworkMapFeature)
+
+
+def _warehouse_feature(
+    feature: type[Feature], warehouse: WarehouseRecord, *, before: bool, after: bool
+) -> Feature:
+    key = warehouse.warehouse_id
+    return feature(
+        id=_feature_id("warehouse", key),
+        geometry=PointGeometry(
+            coordinates=_required_coordinates("warehouse", key, warehouse.longitude, warehouse.latitude)
+        ),
+        properties=WarehouseMapProperties(
+            warehouse_id=key,
+            warehouse_name=warehouse.warehouse_name,
+            warehouse_type=warehouse.warehouse_type,
+            city_id=warehouse.city_id,
+            city_name=warehouse.city_name,
+            province_id=warehouse.province_id,
+            province_name=warehouse.province_name,
+            is_existing=warehouse.is_existing,
+            before_active=before,
+            after_active=after,
+            added_facility=after and not before,
+            removed_facility=before and not after,
+        ),
+    )
+
+
 def build_network_distribution_geojson(
     normalized: DeliveryInput,
     *,
@@ -203,33 +232,9 @@ def build_network_distribution_geojson(
         if warehouse.is_existing or include_candidates
     ]
     for warehouse in sorted(warehouses, key=lambda item: item.warehouse_id):
-        features.append(
-            NetworkMapFeature(
-                id=_feature_id("warehouse", warehouse.warehouse_id),
-                geometry=PointGeometry(
-                    coordinates=_required_coordinates(
-                        "warehouse",
-                        warehouse.warehouse_id,
-                        warehouse.longitude,
-                        warehouse.latitude,
-                    )
-                ),
-                properties=WarehouseMapProperties(
-                    warehouse_id=warehouse.warehouse_id,
-                    warehouse_name=warehouse.warehouse_name,
-                    warehouse_type=warehouse.warehouse_type,
-                    city_id=warehouse.city_id,
-                    city_name=warehouse.city_name,
-                    province_id=warehouse.province_id,
-                    province_name=warehouse.province_name,
-                    is_existing=warehouse.is_existing,
-                    before_active=warehouse.is_existing,
-                    after_active=warehouse.is_existing,
-                    added_facility=False,
-                    removed_facility=False,
-                ),
-            )
-        )
+        features.append(_warehouse_feature(
+            NetworkMapFeature, warehouse, before=warehouse.is_existing, after=warehouse.is_existing
+        ))
     return NetworkDistributionGeoJson(features=features)
 
 
@@ -242,37 +247,15 @@ def build_network_comparison_geojson(
     """Build comparison GeoJSON for any exact before/after result pair."""
 
     validated = validate_delivery_inputs(normalized, before, after, comparison)
-    added_ids = set(after.active_warehouse_ids) - set(before.active_warehouse_ids)
-    removed_ids = set(before.active_warehouse_ids) - set(after.active_warehouse_ids)
-    features: list[NetworkMapFeature] = []
-    for warehouse_id in sorted(validated.warehouse_by_id):
-        warehouse = validated.warehouse_by_id[warehouse_id]
-        coordinates = _required_coordinates(
-            "warehouse",
-            warehouse_id,
-            warehouse.longitude,
-            warehouse.latitude,
+    features = [
+        _warehouse_feature(
+            NetworkMapFeature,
+            validated.warehouse_by_id[key],
+            before=key in validated.before_active_ids,
+            after=key in validated.after_active_ids,
         )
-        features.append(
-            NetworkMapFeature(
-                id=_feature_id("warehouse", warehouse_id),
-                geometry=PointGeometry(coordinates=coordinates),
-                properties=WarehouseMapProperties(
-                    warehouse_id=warehouse_id,
-                    warehouse_name=warehouse.warehouse_name,
-                    warehouse_type=warehouse.warehouse_type,
-                    city_id=warehouse.city_id,
-                    city_name=warehouse.city_name,
-                    province_id=warehouse.province_id,
-                    province_name=warehouse.province_name,
-                    is_existing=warehouse.is_existing,
-                    before_active=warehouse_id in validated.before_active_ids,
-                    after_active=warehouse_id in validated.after_active_ids,
-                    added_facility=warehouse_id in added_ids,
-                    removed_facility=warehouse_id in removed_ids,
-                ),
-            )
-        )
+        for key in sorted(validated.warehouse_by_id)
+    ]
     for city_id in sorted(validated.demand_by_id):
         city = validated.demand_by_id[city_id]
         before_row = validated.before_rows_by_city[city_id]
@@ -304,40 +287,16 @@ def build_network_comparison_geojson(
                 ),
             )
         )
-    features.extend(
-        _assignment_features(
-            "before",
-            before.label,
-            validated.before_rows_by_city,
-            validated.warehouse_by_id,
-            validated.demand_by_id,
-        )
+    sides = (
+        ("before", before, validated.before_rows_by_city, validated.before_active_ids),
+        ("after", after, validated.after_rows_by_city, validated.after_active_ids),
     )
-    features.extend(
-        _assignment_features(
-            "after",
-            after.label,
-            validated.after_rows_by_city,
-            validated.warehouse_by_id,
-            validated.demand_by_id,
-        )
-    )
-    features.extend(
-        _linehaul_features(
-            "before",
-            validated.before_active_ids,
-            validated.before_rows_by_city,
-            validated.warehouse_by_id,
-        )
-    )
-    features.extend(
-        _linehaul_features(
-            "after",
-            validated.after_active_ids,
-            validated.after_rows_by_city,
-            validated.warehouse_by_id,
-        )
-    )
+    for side, view, rows, _ in sides:
+        features.extend(_assignment_features(
+            side, view.label, rows, validated.warehouse_by_id, validated.demand_by_id
+        ))
+    for side, _, rows, active in sides:
+        features.extend(_linehaul_features(side, active, rows, validated.warehouse_by_id))
     return NetworkComparisonGeoJson(features=features)
 
 
@@ -373,33 +332,13 @@ def build_network_coverage_geojson(
             raise ValueError(f"delivery_assignment_demand_mismatch:{city_id}")
         if row.warehouse_id is not None and row.warehouse_id not in active:
             raise ValueError(f"delivery_assignment_warehouse_inactive:{row.warehouse_id}")
-    features: list[CoverageNetworkMapFeature] = []
-    for warehouse_id in sorted(warehouses):
-        warehouse = warehouses[warehouse_id]
-        features.append(
-            CoverageNetworkMapFeature(
-                id=_feature_id("warehouse", warehouse_id),
-                geometry=PointGeometry(
-                    coordinates=_required_coordinates(
-                        "warehouse", warehouse_id, warehouse.longitude, warehouse.latitude
-                    )
-                ),
-                properties=WarehouseMapProperties(
-                    warehouse_id=warehouse_id,
-                    warehouse_name=warehouse.warehouse_name,
-                    warehouse_type=warehouse.warehouse_type,
-                    city_id=warehouse.city_id,
-                    city_name=warehouse.city_name,
-                    province_id=warehouse.province_id,
-                    province_name=warehouse.province_name,
-                    is_existing=warehouse.is_existing,
-                    before_active=warehouse.is_existing,
-                    after_active=warehouse_id in active,
-                    added_facility=not warehouse.is_existing and warehouse_id in active,
-                    removed_facility=warehouse.is_existing and warehouse_id not in active,
-                ),
-            )
+    features = [
+        _warehouse_feature(
+            CoverageNetworkMapFeature, warehouses[key],
+            before=warehouses[key].is_existing, after=key in active,
         )
+        for key in sorted(warehouses)
+    ]
     for city_id in sorted(cities):
         city = cities[city_id]
         row = rows[city_id]
@@ -530,17 +469,10 @@ def _linehaul_features(
     *,
     coverage: bool = False,
 ) -> list[NetworkMapFeature | CoverageNetworkMapFeature]:
-    assigned_demand = {
-        warehouse_id: sum(
-            (
-                row.demand_quantity
-                for row in rows_by_city.values()
-                if row.warehouse_id == warehouse_id
-            ),
-            start=Decimal(0),
-        )
-        for warehouse_id in active_ids
-    }
+    assigned_demand = dict.fromkeys(active_ids, Decimal(0))
+    for row in rows_by_city.values():
+        if row.warehouse_id in assigned_demand:
+            assigned_demand[row.warehouse_id] += row.demand_quantity
     features: list[NetworkMapFeature | CoverageNetworkMapFeature] = []
     for warehouse_id in sorted(active_ids):
         warehouse = warehouse_by_id[warehouse_id]
