@@ -26,7 +26,6 @@ from supply_chain_planner.network.optimization_models import (
     CoverageMetricSummary,
     PMedianSolution,
     ScenarioResult,
-    ServiceMetric,
 )
 from supply_chain_planner.shared.models import (
     ComparableNetworkResultRef,
@@ -113,18 +112,6 @@ def _bounded_id_summary(values: list[str], *, limit: int = 4) -> str:
     if not shown:
         return "none"
     remaining = len(unique) - len(shown)
-    suffix = f", +{remaining} more" if remaining else ""
-    return f"{', '.join(shown)}{suffix}"
-
-
-def _service_metric_summary(metrics: list[ServiceMetric], *, limit: int = 8) -> str:
-    shown = [
-        f"{metric.target_hours:g}h demand-weighted={metric.coverage_rate:.1%}"
-        for metric in metrics[:limit]
-    ]
-    if not shown:
-        return "none"
-    remaining = len(metrics) - len(shown)
     suffix = f", +{remaining} more" if remaining else ""
     return f"{', '.join(shown)}{suffix}"
 

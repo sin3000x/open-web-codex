@@ -311,18 +311,3 @@ class ComparableNetworkView(OptimizationModel):
     objective_value: float | None = None
     best_bound: float | None = None
     input_identity: PlanningInputIdentity
-
-
-class ServiceConstrainedRequest(OptimizationModel):
-    service_targets: list[ServiceMetric] = Field(min_length=1)
-    minimum_coverage: float = Field(gt=0, le=1)
-    number_to_open: int = Field(ge=0)
-
-
-class ServiceConstrainedSolution(OptimizationModel):
-    schema_version: Literal["service_constrained_solution.v1"] = "service_constrained_solution.v1"
-    status: Literal["optimal", "feasible", "timeout", "infeasible", "unavailable"]
-    selected_warehouse_ids: list[str]
-    cost: float | None = None
-    service: list[ServiceMetric] = Field(default_factory=list)
-    optimality: Literal["proven", "feasible_only", "not_available"]

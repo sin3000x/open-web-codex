@@ -694,14 +694,6 @@ def solve_p_median_stage(
     )
 
 
-def by_warehouse_cost(assignment: AssignmentResult) -> dict[str, float]:
-    result: dict[str, float] = defaultdict(float)
-    for row in assignment.rows:
-        if row.warehouse_id is not None and row.cost is not None:
-            result[row.warehouse_id] += row.cost * float(row.demand_quantity)
-    return dict(sorted(result.items()))
-
-
 def summarize_assignment_cost(
     assignment: AssignmentResult,
     cost_matrix: CostMatrix,

@@ -131,11 +131,6 @@ class CoverageNetworkMapFeature(DeliveryModel):
     properties: CoverageMapProperties
 
 
-class NetworkMapFeatureCollection(DeliveryModel):
-    type: Literal["FeatureCollection"] = "FeatureCollection"
-    features: list[NetworkMapFeature]
-
-
 class NetworkDistributionGeoJson(DeliveryModel):
     """Point-only GeoJSON for interactive current-network map cards."""
 
