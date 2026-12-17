@@ -151,6 +151,11 @@ models = [{{ model_id = "mock-model", context_window = 25600 }}]
         .start_thread(&workspace, None)
         .await
         .expect("start Thread");
+    assert!(adapter
+        .list_thread_turns(&workspace, None, &started.thread_id)
+        .await
+        .expect("a fresh Thread has no persisted Items yet")
+        .is_empty());
     let first_runtime_instance = host.runtime_instance_id().await;
     let options = TurnOptions {
         access_mode: Some("read-only".to_string()),

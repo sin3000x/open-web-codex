@@ -851,6 +851,9 @@ impl CodexAdapter for RealCodexAdapter {
         let (_workspace_root, _runtime) = self
             .ensure_thread_bound(workspace, copilot_package_id, thread_id)
             .await?;
+        if self.host.is_unmaterialized_thread(thread_id).await {
+            return Ok(Vec::new());
+        }
         if self
             .thread_history_modes
             .read()

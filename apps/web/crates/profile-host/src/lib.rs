@@ -747,6 +747,15 @@ impl ProfileHost {
         self.inner.snapshot.read().await.clone()
     }
 
+    /// A newly started persistent Thread has no indexed history before its first Turn.
+    pub async fn is_unmaterialized_thread(&self, thread_id: &str) -> bool {
+        self.inner
+            .unmaterialized_threads
+            .read()
+            .await
+            .contains(thread_id)
+    }
+
     /// Release one process-local persistent Thread that never materialized an
     /// official rollout.
     ///
