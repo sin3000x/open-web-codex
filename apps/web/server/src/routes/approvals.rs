@@ -4,7 +4,7 @@ use axum::{extract::Path, http::StatusCode, Extension, Json};
 use open_web_codex_adapter::CodexAdapter;
 use open_web_codex_approval_service::{
     bounded_identifier, project_permission_capabilities, safe_maps_credential_url, ApprovalActor,
-    ApprovalService, ApprovalServiceError, PendingApprovalRecord,
+    ApprovalService, ApprovalServiceError, DispatchRequest, PendingApprovalRecord,
 };
 use open_web_codex_platform_contracts::error::PlatformError;
 use open_web_codex_platform_contracts::{
@@ -209,37 +209,14 @@ pub async fn decide(
     Extension(adapter): Extension<Arc<dyn CodexAdapter>>,
     Json(request): Json<DecideApprovalRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let actor = actor(&auth);
-    let runtime_instance_id = adapter.runtime_instance_id().await;
-    let dispatch = approvals
-        .begin_decision(actor, id, runtime_instance_id, request)
-        .await
-        .map_err(approval_error)?;
-    if adapter
-        .respond_to_server_request(
-            dispatch.runtime_instance_id,
-            dispatch.runtime_request_id.clone(),
-            dispatch.response.clone(),
-        )
-        .await
-        .is_err()
-    {
-        approvals
-            .mark_delivery_unknown(actor, &dispatch)
-            .await
-            .map_err(approval_error)?;
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            Json(PlatformError::internal(
-                "Approval delivery status is unknown; inspect before retrying",
-            )),
-        ));
-    }
-    approvals
-        .complete_decision(actor, &dispatch)
-        .await
-        .map_err(approval_error)?;
-    Ok(StatusCode::NO_CONTENT)
+    dispatch(
+        actor(&auth),
+        id,
+        &approvals,
+        adapter.as_ref(),
+        DispatchRequest::Approval(request),
+    )
+    .await
 }
 
 pub async fn respond_user_input(
@@ -249,37 +226,14 @@ pub async fn respond_user_input(
     Extension(adapter): Extension<Arc<dyn CodexAdapter>>,
     Json(request): Json<RespondUserInputRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let actor = actor(&auth);
-    let runtime_instance_id = adapter.runtime_instance_id().await;
-    let dispatch = approvals
-        .begin_user_input_response(actor, id, runtime_instance_id, request)
-        .await
-        .map_err(approval_error)?;
-    if adapter
-        .respond_to_server_request(
-            dispatch.runtime_instance_id,
-            dispatch.runtime_request_id.clone(),
-            dispatch.response.clone(),
-        )
-        .await
-        .is_err()
-    {
-        approvals
-            .mark_delivery_unknown(actor, &dispatch)
-            .await
-            .map_err(approval_error)?;
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            Json(PlatformError::internal(
-                "User input delivery status is unknown; inspect before retrying",
-            )),
-        ));
-    }
-    approvals
-        .complete_decision(actor, &dispatch)
-        .await
-        .map_err(approval_error)?;
-    Ok(StatusCode::NO_CONTENT)
+    dispatch(
+        actor(&auth),
+        id,
+        &approvals,
+        adapter.as_ref(),
+        DispatchRequest::UserInput(request),
+    )
+    .await
 }
 
 pub async fn respond_mcp_form(
@@ -289,17 +243,38 @@ pub async fn respond_mcp_form(
     Extension(adapter): Extension<Arc<dyn CodexAdapter>>,
     Json(request): Json<RespondMcpFormRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let actor = actor(&auth);
+    dispatch(
+        actor(&auth),
+        id,
+        &approvals,
+        adapter.as_ref(),
+        DispatchRequest::McpForm(request),
+    )
+    .await
+}
+
+async fn dispatch(
+    actor: ApprovalActor,
+    id: Uuid,
+    approvals: &ApprovalService,
+    adapter: &dyn CodexAdapter,
+    request: DispatchRequest,
+) -> Result<StatusCode, ApiError> {
+    let subject = match request {
+        DispatchRequest::Approval(_) => "Approval",
+        DispatchRequest::UserInput(_) => "User input",
+        DispatchRequest::McpForm(_) => "MCP form",
+    };
     let runtime_instance_id = adapter.runtime_instance_id().await;
-    let dispatch = approvals
-        .begin_mcp_form_response(actor, id, runtime_instance_id, request)
+    let mut dispatch = approvals
+        .begin_dispatch(actor, id, runtime_instance_id, request)
         .await
         .map_err(approval_error)?;
     if adapter
         .respond_to_server_request(
             dispatch.runtime_instance_id,
-            dispatch.runtime_request_id.clone(),
-            dispatch.response.clone(),
+            std::mem::take(&mut dispatch.runtime_request_id),
+            std::mem::take(&mut dispatch.response),
         )
         .await
         .is_err()
@@ -310,9 +285,9 @@ pub async fn respond_mcp_form(
             .map_err(approval_error)?;
         return Err((
             StatusCode::BAD_GATEWAY,
-            Json(PlatformError::internal(
-                "MCP form delivery status is unknown; inspect before retrying",
-            )),
+            Json(PlatformError::internal(format!(
+                "{subject} delivery status is unknown; inspect before retrying"
+            ))),
         ));
     }
     approvals

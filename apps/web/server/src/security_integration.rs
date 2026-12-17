@@ -1606,14 +1606,14 @@ async fn organization_and_profile_authorization_prevent_cross_tenant_access() {
         organization_id: first_organization_id,
     };
     let first_dispatch = approval_service
-        .begin_decision(
+        .begin_dispatch(
             actor,
             retry_approval_id,
             runtime_instance_id,
-            DecideApprovalRequest {
+            open_web_codex_approval_service::DispatchRequest::Approval(DecideApprovalRequest {
                 decision: ApprovalDecision::Accept,
                 version: 0,
-            },
+            }),
         )
         .await
         .expect("begin first delivery");
@@ -1642,14 +1642,14 @@ async fn organization_and_profile_authorization_prevent_cross_tenant_access() {
     assert_eq!(retry_pending["attemptedDecision"], "accept");
     assert_eq!(retry_pending["version"], 2);
     let retry_dispatch = approval_service
-        .begin_decision(
+        .begin_dispatch(
             actor,
             retry_approval_id,
             runtime_instance_id,
-            DecideApprovalRequest {
+            open_web_codex_approval_service::DispatchRequest::Approval(DecideApprovalRequest {
                 decision: ApprovalDecision::Accept,
                 version: 2,
-            },
+            }),
         )
         .await
         .expect("retry the same uncertain decision");

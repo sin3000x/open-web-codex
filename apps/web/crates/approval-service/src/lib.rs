@@ -55,6 +55,12 @@ pub struct PendingApprovalRecord {
     pub created_at: sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
 }
 
+pub enum DispatchRequest {
+    Approval(DecideApprovalRequest),
+    UserInput(RespondUserInputRequest),
+    McpForm(RespondMcpFormRequest),
+}
+
 #[derive(Debug)]
 pub struct ApprovalDispatch {
     pub approval_id: Uuid,
@@ -751,200 +757,109 @@ impl ApprovalService {
         }))
     }
 
-    pub async fn begin_decision(
+    pub async fn begin_dispatch(
         &self,
         actor: ApprovalActor,
         approval_id: Uuid,
         runtime_instance_id: Uuid,
-        request: DecideApprovalRequest,
+        request: DispatchRequest,
     ) -> Result<ApprovalDispatch, ApprovalServiceError> {
         let mut transaction = self.db.begin().await?;
-        let row = sqlx::query(
-            "SELECT a.runtime_instance_id, a.runtime_request_id, a.request_type, \
-                    a.request_payload, a.state, a.version, a.decision \
-             FROM approvals a JOIN profiles p ON p.id = a.profile_id \
-             WHERE a.id = $1 AND a.organization_id = $2 AND p.owner_user_id = $3 \
-               AND p.runtime_key = $4 FOR UPDATE",
-        )
-        .bind(approval_id)
-        .bind(actor.organization_id)
-        .bind(actor.user_id)
-        .bind(&self.runtime_key)
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(ApprovalServiceError::NotFound)?;
-        let state: String = row.get("state");
-        let version: i64 = row.get("version");
-        let stored_runtime_instance_id: Option<Uuid> = row.get("runtime_instance_id");
-        if stored_runtime_instance_id != Some(runtime_instance_id) || version != request.version {
-            return Err(ApprovalServiceError::Conflict);
-        }
-        let request_type: String = row.get("request_type");
-        let payload: Value = row.get("request_payload");
-        let (response, terminal_state, decision) =
-            approval_response(&request_type, &payload, request.decision)?;
-        let previous_decision: Option<String> = row.get("decision");
-        if !can_begin_decision(&state, previous_decision.as_deref(), decision) {
-            return Err(ApprovalServiceError::Conflict);
-        }
-        let dispatch_version = version + 1;
-        sqlx::query(
-            "UPDATE approvals SET state = 'dispatching', decision = $1, decided_by = $2, \
-                    decided_at = now(), version = $3 WHERE id = $4",
-        )
-        .bind(decision)
-        .bind(actor.user_id)
-        .bind(dispatch_version)
-        .bind(approval_id)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-
-        let runtime_request_id: String = row.get("runtime_request_id");
-        Ok(ApprovalDispatch {
-            approval_id,
-            runtime_instance_id,
-            runtime_request_id: serde_json::from_str(&runtime_request_id)
-                .map_err(|_| ApprovalServiceError::Invalid)?,
-            response,
-            audit_metadata: json!({ "decision": decision }),
-            dispatch_version,
-            terminal_state,
-            decision,
-        })
-    }
-
-    pub async fn begin_user_input_response(
-        &self,
-        actor: ApprovalActor,
-        approval_id: Uuid,
-        runtime_instance_id: Uuid,
-        request: RespondUserInputRequest,
-    ) -> Result<ApprovalDispatch, ApprovalServiceError> {
-        let mut transaction = self.db.begin().await?;
-        let row = sqlx::query(
-            "SELECT a.runtime_instance_id, a.runtime_request_id, a.request_type, \
-                    a.request_payload, a.state, a.version, a.decision \
-             FROM approvals a JOIN profiles p ON p.id = a.profile_id \
-             WHERE a.id = $1 AND a.organization_id = $2 AND p.owner_user_id = $3 \
-               AND p.runtime_key = $4 FOR UPDATE",
-        )
-        .bind(approval_id)
-        .bind(actor.organization_id)
-        .bind(actor.user_id)
-        .bind(&self.runtime_key)
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(ApprovalServiceError::NotFound)?;
-        let state: String = row.get("state");
-        let version: i64 = row.get("version");
-        let request_type: String = row.get("request_type");
-        let payload: Value = row.get("request_payload");
-        let stored_runtime_instance_id: Option<Uuid> = row.get("runtime_instance_id");
-        let previous_decision: Option<String> = row.get("decision");
-        if stored_runtime_instance_id != Some(runtime_instance_id)
-            || version != request.version
-            || (state != "pending"
-                && !(state == "delivery_unknown"
-                    && previous_decision.as_deref() == Some("answered")))
-        {
-            return Err(ApprovalServiceError::Conflict);
-        }
-        if request_type != USER_INPUT_REQUEST {
-            return Err(ApprovalServiceError::Invalid);
-        }
-        validate_user_input_answers(&payload, &request)?;
-        let questions = parse_user_input_questions(&payload)?;
-        let audit_metadata = redact_user_input_decision(&questions, &request.answers);
-        let dispatch_version = version + 1;
-        sqlx::query(
-            "UPDATE approvals SET state = 'dispatching', decision = 'answered', decided_by = $1, \
-                    decided_at = now(), version = $2 WHERE id = $3",
-        )
-        .bind(actor.user_id)
-        .bind(dispatch_version)
-        .bind(approval_id)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        let runtime_request_id: String = row.get("runtime_request_id");
-        Ok(ApprovalDispatch {
-            approval_id,
-            runtime_instance_id,
-            runtime_request_id: serde_json::from_str(&runtime_request_id)
-                .map_err(|_| ApprovalServiceError::Invalid)?,
-            response: json!({ "answers": request.answers }),
-            audit_metadata,
-            dispatch_version,
-            terminal_state: "answered",
-            decision: "answered",
-        })
-    }
-
-    pub async fn begin_mcp_form_response(
-        &self,
-        actor: ApprovalActor,
-        approval_id: Uuid,
-        runtime_instance_id: Uuid,
-        request: RespondMcpFormRequest,
-    ) -> Result<ApprovalDispatch, ApprovalServiceError> {
-        let mut transaction = self.db.begin().await?;
-        let row = sqlx::query(
-            "SELECT a.runtime_instance_id, a.runtime_request_id, a.request_type, \
+        // MCP forms require the owning Run. Ordinary approvals may be Run-independent.
+        let query = match request {
+            DispatchRequest::McpForm(_) => {
+                "SELECT a.runtime_instance_id, a.runtime_request_id, a.request_type, \
                     a.request_payload, a.state, a.version, a.decision \
              FROM approvals a \
              JOIN profiles p ON p.id = a.profile_id \
              JOIN runs r ON r.id = a.run_id AND r.requested_profile_id = p.id \
              WHERE a.id = $1 AND a.organization_id = $2 AND r.organization_id = $2 \
                AND p.owner_user_id = $3 AND p.runtime_key = $4 \
-             FOR UPDATE OF a",
-        )
-        .bind(approval_id)
-        .bind(actor.organization_id)
-        .bind(actor.user_id)
-        .bind(&self.runtime_key)
-        .fetch_optional(&mut *transaction)
-        .await?
-        .ok_or(ApprovalServiceError::NotFound)?;
+             FOR UPDATE OF a"
+            }
+            _ => {
+                "SELECT a.runtime_instance_id, a.runtime_request_id, a.request_type, \
+                    a.request_payload, a.state, a.version, a.decision \
+             FROM approvals a JOIN profiles p ON p.id = a.profile_id \
+             WHERE a.id = $1 AND a.organization_id = $2 AND p.owner_user_id = $3 \
+               AND p.runtime_key = $4 FOR UPDATE"
+            }
+        };
+        let row = sqlx::query(query)
+            .bind(approval_id)
+            .bind(actor.organization_id)
+            .bind(actor.user_id)
+            .bind(&self.runtime_key)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .ok_or(ApprovalServiceError::NotFound)?;
         let state: String = row.get("state");
         let version: i64 = row.get("version");
         let stored_runtime_instance_id: Option<Uuid> = row.get("runtime_instance_id");
-        let previous_decision: Option<String> = row.get("decision");
-        let decision = match request.action {
-            McpFormResponseAction::Accept => "accept",
-            McpFormResponseAction::Decline => "decline",
-            McpFormResponseAction::Cancel => "cancel",
+        let (expected, decision) = match &request {
+            DispatchRequest::Approval(r) => (r.version, canonical_decision(&r.decision)),
+            DispatchRequest::UserInput(r) => (r.version, "answered"),
+            DispatchRequest::McpForm(r) => (
+                r.version,
+                match r.action {
+                    McpFormResponseAction::Accept => "accept",
+                    McpFormResponseAction::Decline => "decline",
+                    McpFormResponseAction::Cancel => "cancel",
+                },
+            ),
         };
-        if stored_runtime_instance_id != Some(runtime_instance_id)
-            || version != request.version
-            || (state != "pending"
-                && !(state == "delivery_unknown" && previous_decision.as_deref() == Some(decision)))
-        {
+        if stored_runtime_instance_id != Some(runtime_instance_id) || version != expected {
             return Err(ApprovalServiceError::Conflict);
         }
         let request_type: String = row.get("request_type");
         let payload: Value = row.get("request_payload");
-        if request_type != MCP_ELICITATION_REQUEST
-            || payload.get("mode").and_then(Value::as_str) != Some("form")
-        {
-            return Err(ApprovalServiceError::Invalid);
-        }
-        let fields = parse_mcp_form_fields(&payload)?;
-        let content = validate_mcp_form_response(&fields, &request)?;
-        let (terminal_state, response) = match request.action {
-            McpFormResponseAction::Accept => (
-                "approved",
-                json!({ "action": "accept", "content": content, "_meta": null }),
-            ),
-            McpFormResponseAction::Decline => (
-                "rejected",
-                json!({ "action": "decline", "content": null, "_meta": null }),
-            ),
-            McpFormResponseAction::Cancel => (
-                "cancelled",
-                json!({ "action": "cancel", "content": null, "_meta": null }),
-            ),
+        let previous: Option<String> = row.get("decision");
+        let check_state = || {
+            if can_begin_decision(&state, previous.as_deref(), decision) {
+                Ok(())
+            } else {
+                Err(ApprovalServiceError::Conflict)
+            }
         };
+        let (response, terminal_state, audit_metadata) = match request {
+            DispatchRequest::Approval(r) => {
+                let (response, terminal, _) =
+                    approval_response(&request_type, &payload, r.decision)?;
+                check_state()?;
+                (response, terminal, json!({ "decision": decision }))
+            }
+            DispatchRequest::UserInput(r) => {
+                check_state()?;
+                if request_type != USER_INPUT_REQUEST {
+                    return Err(ApprovalServiceError::Invalid);
+                }
+                let questions = validate_user_input_answers(&payload, &r)?;
+                let audit = redact_user_input_decision(&questions, &r.answers);
+                (json!({ "answers": r.answers }), "answered", audit)
+            }
+            DispatchRequest::McpForm(r) => {
+                check_state()?;
+                if request_type != MCP_ELICITATION_REQUEST
+                    || payload.get("mode").and_then(Value::as_str) != Some("form")
+                {
+                    return Err(ApprovalServiceError::Invalid);
+                }
+                let fields = parse_mcp_form_fields(&payload)?;
+                let content = validate_mcp_form_response(&fields, &r)?;
+                let terminal = match r.action {
+                    McpFormResponseAction::Accept => "approved",
+                    McpFormResponseAction::Decline => "rejected",
+                    McpFormResponseAction::Cancel => "cancelled",
+                };
+                (
+                    json!({ "action": decision, "content": content, "_meta": null }),
+                    terminal,
+                    mcp_form_audit_metadata(r.action, &fields),
+                )
+            }
+        };
+        let runtime_request_id = serde_json::from_str(row.get("runtime_request_id"))
+            .map_err(|_| ApprovalServiceError::Invalid)?;
         let dispatch_version = version + 1;
         sqlx::query(
             "UPDATE approvals SET state = 'dispatching', decision = $1, decided_by = $2, \
@@ -958,14 +873,12 @@ impl ApprovalService {
         .await?;
         transaction.commit().await?;
 
-        let runtime_request_id: String = row.get("runtime_request_id");
         Ok(ApprovalDispatch {
             approval_id,
             runtime_instance_id,
-            runtime_request_id: serde_json::from_str(&runtime_request_id)
-                .map_err(|_| ApprovalServiceError::Invalid)?,
+            runtime_request_id,
             response,
-            audit_metadata: mcp_form_audit_metadata(request.action, &fields),
+            audit_metadata,
             dispatch_version,
             terminal_state,
             decision,
@@ -1448,7 +1361,7 @@ fn bounded_optional_input_text(
 fn validate_user_input_answers(
     payload: &Value,
     request: &RespondUserInputRequest,
-) -> Result<(), ApprovalServiceError> {
+) -> Result<Vec<UserInputQuestionSummary>, ApprovalServiceError> {
     let questions = parse_user_input_questions(payload)?;
     let question_ids = questions
         .iter()
@@ -1487,7 +1400,7 @@ fn validate_user_input_answers(
     if total_bytes > 64 * 1024 {
         return Err(ApprovalServiceError::Invalid);
     }
-    Ok(())
+    Ok(questions)
 }
 
 fn redact_user_input_decision(
@@ -2170,10 +2083,10 @@ fn approval_response(
         }
         _ => return Err(ApprovalServiceError::Invalid),
     };
-    Ok((response, terminal_state, canonical_decision(decision)))
+    Ok((response, terminal_state, canonical_decision(&decision)))
 }
 
-fn canonical_decision(decision: ApprovalDecision) -> &'static str {
+fn canonical_decision(decision: &ApprovalDecision) -> &'static str {
     match decision {
         ApprovalDecision::Accept => "accept",
         ApprovalDecision::AcceptForSession => "accept_for_session",
@@ -2186,7 +2099,7 @@ fn can_begin_decision(state: &str, previous_decision: Option<&str>, next_decisio
     match state {
         "pending" => true,
         "delivery_unknown" => {
-            parse_attempted_decision(next_decision).is_some()
+            (next_decision == "answered" || parse_attempted_decision(next_decision).is_some())
                 && previous_decision == Some(next_decision)
         }
         _ => false,
@@ -2534,7 +2447,13 @@ mod tests {
 
     #[test]
     fn permits_only_exact_delivery_unknown_decision_retries() {
-        let decisions = ["accept", "accept_for_session", "decline", "cancel"];
+        let decisions = [
+            "accept",
+            "accept_for_session",
+            "decline",
+            "cancel",
+            "answered",
+        ];
         assert!(can_begin_decision("pending", None, "accept"));
         assert!(!can_begin_decision("dispatching", Some("accept"), "accept"));
         for previous in decisions {
