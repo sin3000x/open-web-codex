@@ -182,7 +182,7 @@ pub async fn list_run_user_inputs(
 ) -> Result<Json<Vec<PendingUserInputSummary>>, ApiError> {
     let runtime_instance_id = adapter.runtime_instance_id().await;
     approvals
-        .list_pending_user_inputs(actor(&auth), runtime_instance_id, Some(run_id))
+        .list_pending_user_inputs(actor(&auth), runtime_instance_id, run_id)
         .await
         .map(Json)
         .map_err(approval_error)

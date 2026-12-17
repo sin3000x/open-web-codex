@@ -943,6 +943,17 @@ async fn organization_and_profile_authorization_prevent_cross_tenant_access() {
         .unwrap();
     assert_eq!(missing_auth.status(), StatusCode::UNAUTHORIZED);
     let runtime_instance_id = adapter.runtime_instance_id().await;
+    for route in [
+        "approval-requests",
+        "mcp-form-requests",
+        "user-input-requests",
+    ] {
+        let url = format!("/api/runs/{first_run_id}/{route}");
+        assert_eq!(
+            call(&app, authenticated("GET", &url, &first_token)).await,
+            (StatusCode::OK, json!([]))
+        );
+    }
     let approval_id = approval_service
         .capture_message(
             runtime_instance_id,
@@ -1107,6 +1118,60 @@ async fn organization_and_profile_authorization_prevent_cross_tenant_access() {
     .execute(&pool)
     .await
     .unwrap();
+
+    for (id, thread, turn) in [
+        (780, "approval-thread", "root-turn"),
+        (781, "approval-child-thread", "child-turn-1"),
+        (782, "approval-child-thread", "unknown-turn"),
+    ] {
+        approval_service
+            .capture_message(
+                runtime_instance_id,
+                &json!({
+                    "id": id, "method": "item/tool/requestUserInput",
+                    "params": {"threadId": thread, "turnId": turn,
+                        "questions": [{"id": "q", "question": "Continue?"}]}
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let inputs_url = format!("/api/runs/{first_run_id}/user-input-requests");
+    let (status, inputs) = call(&app, authenticated("GET", &inputs_url, &first_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let inputs = inputs.as_array().unwrap();
+    assert_eq!(
+        inputs.len(),
+        2,
+        "a missing execution must not match a different Turn"
+    );
+    let root = inputs
+        .iter()
+        .find(|row| row["source"]["kind"] == "root")
+        .unwrap();
+    assert!(inputs
+        .iter()
+        .any(|row| row["source"]["displayTitle"] == "Wanwan"));
+    let id: Uuid = serde_json::from_value(root["id"].clone()).unwrap();
+    let answer = json!({"version": 0, "answers": {"q": {"answers": ["private answer"]}}});
+    for expected in [StatusCode::NO_CONTENT, StatusCode::CONFLICT] {
+        let request = authenticated_json(
+            "POST",
+            &format!("/api/approvals/{id}/user-input"),
+            &first_token,
+            answer.clone(),
+        );
+        assert_eq!(call(&app, request).await.0, expected);
+    }
+    let audit: Vec<Value> = sqlx::query_scalar(
+        "SELECT metadata FROM audit_log WHERE target_id = $1 AND action = 'approval.decide'",
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, vec![json!({"q": {"answerCount": 1}})]);
 
     let inline_task_id = Uuid::now_v7();
     sqlx::query(
@@ -1953,6 +2018,9 @@ async fn organization_and_profile_authorization_prevent_cross_tenant_access() {
     )
     .await;
     assert_eq!(cross_tenant_agent_executions.0, StatusCode::NOT_FOUND);
+    let (status, inputs) = call(&app, authenticated("GET", &inputs_url, second_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inputs, json!([]));
     let cross_tenant_mcp_forms = call(
         &app,
         authenticated(

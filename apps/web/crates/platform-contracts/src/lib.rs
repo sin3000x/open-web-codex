@@ -1384,22 +1384,8 @@ pub struct RespondUserInputRequest {
     pub version: i64,
 }
 
-/// Browser-safe identity for the Runtime owner of an MCP form request.
-///
-/// Runtime Thread and request ids intentionally remain server-side.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum McpFormRequestSource {
-    Root,
-    Agent {
-        execution_id: Uuid,
-        display_title: String,
-    },
-}
+/// Forms and user inputs share the same browser-safe requester identity.
+pub type McpFormRequestSource = UserInputRequestSource;
 
 #[cfg(test)]
 mod approval_source_serialization_tests {

@@ -6,14 +6,13 @@
 
 use open_web_codex_platform_contracts::{
     ApprovalDecision, ApprovalRequestSource, ApprovalSummary, DecideApprovalRequest,
-    McpFormFieldSchema, McpFormFieldSummary, McpFormOptionSummary, McpFormRequestSource,
-    McpFormResponseAction, PendingApprovalCapability, PendingApprovalState,
-    PendingApprovalUnavailableReason, PendingMcpFormSummary, PendingUserInputSummary,
-    RespondMcpFormRequest, RespondUserInputRequest, UserInputOptionSummary,
-    UserInputQuestionSummary, UserInputRequestSource,
+    McpFormFieldSchema, McpFormFieldSummary, McpFormOptionSummary, McpFormResponseAction,
+    PendingApprovalCapability, PendingApprovalState, PendingApprovalUnavailableReason,
+    PendingMcpFormSummary, PendingUserInputSummary, RespondMcpFormRequest, RespondUserInputRequest,
+    UserInputOptionSummary, UserInputQuestionSummary, UserInputRequestSource,
 };
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{postgres::PgRow, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 use uuid::Uuid;
@@ -53,6 +52,39 @@ pub struct PendingApprovalRecord {
     pub attempted_decision: Option<ApprovalDecision>,
     pub version: i64,
     pub created_at: sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PendingKind {
+    Approval,
+    UserInput,
+    McpForm,
+}
+
+fn approval_source(row: &PgRow) -> ApprovalRequestSource {
+    if row.get("is_root") {
+        ApprovalRequestSource::Root
+    } else {
+        ApprovalRequestSource::Agent {
+            execution_id: row.get("execution_id"),
+            display_title: row.get("display_title"),
+        }
+    }
+}
+
+// Input and form responses require a resolved execution. Generic approval cards
+// may be shown before the child execution projection arrives.
+fn input_source(row: &PgRow) -> Option<UserInputRequestSource> {
+    Some(match approval_source(row) {
+        ApprovalRequestSource::Root => UserInputRequestSource::Root,
+        ApprovalRequestSource::Agent {
+            execution_id,
+            display_title,
+        } => UserInputRequestSource::Agent {
+            execution_id: execution_id?,
+            display_title,
+        },
+    })
 }
 
 pub enum DispatchRequest {
@@ -178,10 +210,7 @@ impl ApprovalService {
         if !(request_id.is_u64() || request_id.is_i64() || request_id.is_string()) {
             return Err(ApprovalServiceError::Invalid);
         }
-        let params = message
-            .get("params")
-            .cloned()
-            .ok_or(ApprovalServiceError::Invalid)?;
+        let params = message.get("params").ok_or(ApprovalServiceError::Invalid)?;
         let thread_id = params
             .get("threadId")
             .and_then(Value::as_str)
@@ -190,7 +219,7 @@ impl ApprovalService {
             .to_string();
         let runtime_request_id =
             serde_json::to_string(request_id).map_err(|_| ApprovalServiceError::Invalid)?;
-        let stored_payload = approval_payload(method, &params);
+        let stored_payload = approval_payload(method, params);
 
         let row = sqlx::query(
             "INSERT INTO approvals \
@@ -277,52 +306,9 @@ impl ApprovalService {
         runtime_instance_id: Uuid,
         run_id: Uuid,
     ) -> Result<Vec<PendingApprovalRecord>, ApprovalServiceError> {
-        let authorized = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM runs r \
-             JOIN profiles p ON p.id = r.requested_profile_id \
-             WHERE r.id = $1 AND r.organization_id = $2 AND p.organization_id = $2 \
-               AND p.owner_user_id = $3 AND p.runtime_key = $4)",
-        )
-        .bind(run_id)
-        .bind(actor.organization_id)
-        .bind(actor.user_id)
-        .bind(&self.runtime_key)
-        .fetch_one(&self.db)
-        .await?;
-        if !authorized {
-            return Err(ApprovalServiceError::NotFound);
-        }
-
-        self.cancel_stale_runtime_requests(runtime_instance_id)
+        let rows = self
+            .pending_rows(actor, runtime_instance_id, run_id, PendingKind::Approval)
             .await?;
-        let rows = sqlx::query(
-            "SELECT a.id, a.run_id, a.thread_id, a.request_type, a.request_payload, \
-                    a.state, a.decision, a.version, a.created_at \
-             FROM approvals a \
-             JOIN profiles p ON p.id = a.profile_id \
-             JOIN runs r ON r.id = a.run_id AND r.requested_profile_id = p.id \
-             WHERE a.run_id = $1 AND r.id = $1 AND a.organization_id = $2 \
-               AND r.organization_id = $2 AND p.organization_id = $2 \
-               AND p.owner_user_id = $3 AND p.runtime_key = $4 \
-               AND a.runtime_instance_id = $5 \
-               AND a.state IN ('pending', 'dispatching', 'delivery_unknown') \
-               AND (a.request_type IN ($6, $7, $8) \
-                    OR (a.request_type = $9 \
-                        AND COALESCE(a.request_payload->>'mode', '') <> 'form')) \
-             ORDER BY a.created_at, a.id",
-        )
-        .bind(run_id)
-        .bind(actor.organization_id)
-        .bind(actor.user_id)
-        .bind(&self.runtime_key)
-        .bind(runtime_instance_id)
-        .bind(COMMAND_APPROVAL)
-        .bind(FILE_APPROVAL)
-        .bind(PERMISSIONS_APPROVAL)
-        .bind(MCP_ELICITATION_REQUEST)
-        .fetch_all(&self.db)
-        .await?;
-
         let mut records = Vec::with_capacity(rows.len());
         for row in rows {
             let payload: Value = row.get("request_payload");
@@ -340,13 +326,7 @@ impl ApprovalService {
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_string);
-            let source = self
-                .resolve_approval_source(actor, run_id, &thread_id, turn_id.as_deref())
-                .await?
-                .unwrap_or_else(|| ApprovalRequestSource::Agent {
-                    execution_id: None,
-                    display_title: "Agent".to_string(),
-                });
+            let source = approval_source(&row);
             let state_value: String = row.get("state");
             let state = pending_approval_state(state_value.clone())?;
             let attempted_decision =
@@ -417,42 +397,15 @@ impl ApprovalService {
         &self,
         actor: ApprovalActor,
         runtime_instance_id: Uuid,
-        run_id: Option<Uuid>,
+        run_id: Uuid,
     ) -> Result<Vec<PendingUserInputSummary>, ApprovalServiceError> {
-        self.cancel_stale_runtime_requests(runtime_instance_id)
+        let rows = self
+            .pending_rows(actor, runtime_instance_id, run_id, PendingKind::UserInput)
             .await?;
-        let rows = sqlx::query(
-            "SELECT a.id, a.run_id, a.thread_id, a.request_payload, a.state, a.version, \
-                    a.created_at \
-             FROM approvals a JOIN profiles p ON p.id = a.profile_id \
-             WHERE a.organization_id = $1 AND p.owner_user_id = $2 \
-               AND p.runtime_key = $3 AND a.request_type = $4 \
-               AND a.state IN ('pending', 'dispatching', 'delivery_unknown') \
-               AND a.runtime_instance_id = $5 \
-               AND ($6::uuid IS NULL OR a.run_id = $6) \
-             ORDER BY a.created_at, a.id",
-        )
-        .bind(actor.organization_id)
-        .bind(actor.user_id)
-        .bind(&self.runtime_key)
-        .bind(USER_INPUT_REQUEST)
-        .bind(runtime_instance_id)
-        .bind(run_id)
-        .fetch_all(&self.db)
-        .await?;
-
         let mut summaries = Vec::with_capacity(rows.len());
         for row in rows {
             let payload: Value = row.get("request_payload");
-            let Some(source) = self
-                .resolve_user_input_source(
-                    actor,
-                    row.get("run_id"),
-                    row.get("thread_id"),
-                    payload.get("turnId").and_then(Value::as_str),
-                )
-                .await?
-            else {
+            let Some(source) = input_source(&row) else {
                 continue;
             };
             summaries.push(PendingUserInputSummary {
@@ -475,57 +428,13 @@ impl ApprovalService {
         runtime_instance_id: Uuid,
         run_id: Uuid,
     ) -> Result<Vec<PendingMcpFormSummary>, ApprovalServiceError> {
-        self.cancel_stale_runtime_requests(runtime_instance_id)
+        let rows = self
+            .pending_rows(actor, runtime_instance_id, run_id, PendingKind::McpForm)
             .await?;
-        let authorized = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM runs r \
-             JOIN profiles p ON p.id = r.requested_profile_id \
-             WHERE r.id = $1 AND r.organization_id = $2 AND p.organization_id = $2 \
-               AND p.owner_user_id = $3 AND p.runtime_key = $4)",
-        )
-        .bind(run_id)
-        .bind(actor.organization_id)
-        .bind(actor.user_id)
-        .bind(&self.runtime_key)
-        .fetch_one(&self.db)
-        .await?;
-        if !authorized {
-            return Err(ApprovalServiceError::NotFound);
-        }
-        let rows = sqlx::query(
-            "SELECT a.id, a.run_id, a.thread_id, a.request_payload, a.state, a.version, \
-                    a.created_at \
-             FROM approvals a \
-             JOIN profiles p ON p.id = a.profile_id \
-             JOIN runs r ON r.id = a.run_id AND r.requested_profile_id = p.id \
-             WHERE a.run_id = $1 AND a.organization_id = $2 AND r.organization_id = $2 \
-               AND p.owner_user_id = $3 AND p.runtime_key = $4 \
-               AND a.request_type = $5 AND a.request_payload->>'mode' = 'form' \
-               AND a.state IN ('pending', 'dispatching', 'delivery_unknown') \
-               AND a.runtime_instance_id = $6 \
-             ORDER BY a.created_at, a.id",
-        )
-        .bind(run_id)
-        .bind(actor.organization_id)
-        .bind(actor.user_id)
-        .bind(&self.runtime_key)
-        .bind(MCP_ELICITATION_REQUEST)
-        .bind(runtime_instance_id)
-        .fetch_all(&self.db)
-        .await?;
-
         let mut summaries = Vec::with_capacity(rows.len());
         for row in rows {
             let payload: Value = row.get("request_payload");
-            let source = self
-                .resolve_mcp_form_source(
-                    actor,
-                    run_id,
-                    row.get("thread_id"),
-                    payload.get("turnId").and_then(Value::as_str),
-                )
-                .await?
-                .ok_or(ApprovalServiceError::Invalid)?;
+            let source = input_source(&row).ok_or(ApprovalServiceError::Invalid)?;
             summaries.push(PendingMcpFormSummary {
                 id: row.get("id"),
                 run_id: row.get("run_id"),
@@ -541,127 +450,79 @@ impl ApprovalService {
         Ok(summaries)
     }
 
-    async fn resolve_approval_source(
+    async fn pending_rows(
         &self,
         actor: ApprovalActor,
+        runtime_instance_id: Uuid,
         run_id: Uuid,
-        thread_id: &str,
-        turn_id: Option<&str>,
-    ) -> Result<Option<ApprovalRequestSource>, ApprovalServiceError> {
-        let is_root = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM runs r \
-             WHERE r.id = $1 AND r.organization_id = $2 AND r.codex_thread_id = $3)",
+        kind: PendingKind,
+    ) -> Result<Vec<PgRow>, ApprovalServiceError> {
+        let types: &[&str] = match kind {
+            PendingKind::Approval => &[
+                COMMAND_APPROVAL,
+                FILE_APPROVAL,
+                PERMISSIONS_APPROVAL,
+                MCP_ELICITATION_REQUEST,
+            ],
+            PendingKind::UserInput => &[USER_INPUT_REQUEST],
+            PendingKind::McpForm => &[MCP_ELICITATION_REQUEST],
+        };
+        // Resolve each source within the same snapshot. Task text is not an Agent label.
+        let mut rows = sqlx::query(
+            "SELECT a.id, a.run_id, a.thread_id, a.request_type, a.request_payload,
+                    a.state, a.decision, a.version, a.created_at,
+                    r.codex_thread_id IS NOT DISTINCT FROM a.thread_id AS is_root,
+                    COALESCE(agent.agent_nickname, agent.agent_role, 'Agent') AS display_title,
+                    CASE WHEN a.id IS NOT NULL AND r.codex_thread_id IS DISTINCT FROM a.thread_id THEN (
+                        SELECT e.id FROM runtime_agent_execution_projections e
+                        WHERE e.root_run_id = r.id AND e.organization_id = r.organization_id
+                          AND e.profile_id = p.id AND e.agent_thread_id = a.thread_id
+                          AND (jsonb_typeof(a.request_payload->'turnId') IS DISTINCT FROM 'string'
+                               OR ($9 AND btrim(a.request_payload->>'turnId') = '')
+                               OR e.turn_id = a.request_payload->>'turnId')
+                        ORDER BY e.ordinal DESC LIMIT 1
+                    ) END AS execution_id
+             FROM runs r
+             JOIN profiles p ON p.id = r.requested_profile_id AND p.organization_id = r.organization_id
+             LEFT JOIN approvals a ON a.run_id = r.id AND a.profile_id = p.id
+               AND a.organization_id = r.organization_id AND a.runtime_instance_id = $5
+               AND a.request_type = ANY($6)
+               AND a.state IN ('pending', 'dispatching', 'delivery_unknown')
+               AND (a.request_type <> $7 OR (COALESCE(a.request_payload->>'mode', '') = 'form') = $8)
+             LEFT JOIN runtime_agent_projections agent
+               ON agent.root_run_id = r.id AND agent.organization_id = r.organization_id
+              AND agent.profile_id = p.id AND agent.thread_id = a.thread_id
+             WHERE r.id = $1 AND r.organization_id = $2
+               AND p.owner_user_id = $3 AND p.runtime_key = $4
+             ORDER BY a.created_at, a.id",
         )
         .bind(run_id)
         .bind(actor.organization_id)
-        .bind(thread_id)
-        .fetch_one(&self.db)
+        .bind(actor.user_id)
+        .bind(&self.runtime_key)
+        .bind(runtime_instance_id)
+        .bind(types)
+        .bind(MCP_ELICITATION_REQUEST)
+        .bind(kind == PendingKind::McpForm)
+        .bind(kind == PendingKind::Approval)
+        .fetch_all(&self.db)
         .await?;
-        if is_root {
-            return Ok(Some(ApprovalRequestSource::Root));
+        // No Run and an authorized Run with no requests have different API outcomes.
+        // The latter has one null-extended row from the LEFT JOIN.
+        if rows.is_empty() {
+            return if kind == PendingKind::UserInput {
+                Ok(rows)
+            } else {
+                Err(ApprovalServiceError::NotFound)
+            };
         }
-
-        let execution_id = sqlx::query_scalar::<_, Uuid>(
-            "SELECT execution.id \
-             FROM runtime_agent_execution_projections execution \
-             JOIN runs r ON r.id = execution.root_run_id \
-             WHERE execution.root_run_id = $1 AND execution.organization_id = $2 \
-               AND r.organization_id = $2 AND execution.agent_thread_id = $3 \
-               AND ($4::text IS NULL OR execution.turn_id = $4) \
-             ORDER BY (execution.turn_id = $4) DESC, execution.ordinal DESC \
-             LIMIT 1",
-        )
-        .bind(run_id)
-        .bind(actor.organization_id)
-        .bind(thread_id)
-        .bind(turn_id)
-        .fetch_optional(&self.db)
-        .await?;
-
-        // The execution display title describes the assigned task, not the
-        // Agent identity. Approval cards must use the authoritative child
-        // projection's nickname/role so a long task or ResourceRef never
-        // becomes the requester label. The optional execution id keeps an
-        // early projection race explicit without inventing an identity.
-        let projection = sqlx::query(
-            "SELECT agent.agent_nickname, agent.agent_role \
-             FROM runtime_agent_projections agent \
-             JOIN runs r ON r.id = agent.root_run_id \
-             WHERE agent.root_run_id = $1 AND agent.organization_id = $2 \
-               AND r.organization_id = $2 AND agent.thread_id = $3 \
-             LIMIT 1",
-        )
-        .bind(run_id)
-        .bind(actor.organization_id)
-        .bind(thread_id)
-        .fetch_optional(&self.db)
-        .await?;
-        let display_title = projection
-            .and_then(|row| {
-                row.get::<Option<String>, _>("agent_nickname")
-                    .or_else(|| row.get::<Option<String>, _>("agent_role"))
-            })
-            .unwrap_or_else(|| "Agent".to_string());
-        Ok(Some(ApprovalRequestSource::Agent {
-            execution_id,
-            display_title,
-        }))
-    }
-
-    async fn resolve_user_input_source(
-        &self,
-        actor: ApprovalActor,
-        run_id: Uuid,
-        thread_id: &str,
-        turn_id: Option<&str>,
-    ) -> Result<Option<UserInputRequestSource>, ApprovalServiceError> {
-        Ok(
-            match self
-                .resolve_approval_source(actor, run_id, thread_id, turn_id)
-                .await?
-            {
-                Some(ApprovalRequestSource::Root) => Some(UserInputRequestSource::Root),
-                Some(ApprovalRequestSource::Agent {
-                    execution_id: Some(execution_id),
-                    display_title,
-                }) => Some(UserInputRequestSource::Agent {
-                    execution_id,
-                    display_title,
-                }),
-                Some(ApprovalRequestSource::Agent {
-                    execution_id: None, ..
-                })
-                | None => None,
-            },
-        )
-    }
-
-    async fn resolve_mcp_form_source(
-        &self,
-        actor: ApprovalActor,
-        run_id: Uuid,
-        thread_id: &str,
-        turn_id: Option<&str>,
-    ) -> Result<Option<McpFormRequestSource>, ApprovalServiceError> {
-        Ok(
-            match self
-                .resolve_approval_source(actor, run_id, thread_id, turn_id)
-                .await?
-            {
-                Some(ApprovalRequestSource::Root) => Some(McpFormRequestSource::Root),
-                Some(ApprovalRequestSource::Agent {
-                    execution_id: Some(execution_id),
-                    display_title,
-                }) => Some(McpFormRequestSource::Agent {
-                    execution_id,
-                    display_title,
-                }),
-                Some(ApprovalRequestSource::Agent {
-                    execution_id: None, ..
-                })
-                | None => None,
-            },
-        )
+        if rows[0].get::<Option<Uuid>, _>("id").is_none() {
+            rows.clear();
+        }
+        // The SELECT already excludes stale instances. Only mutate after authorization.
+        self.cancel_stale_runtime_requests(runtime_instance_id)
+            .await?;
+        Ok(rows)
     }
 
     /// Resolve a Runtime request id to its browser-safe platform identity.
