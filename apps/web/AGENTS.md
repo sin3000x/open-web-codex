@@ -1,87 +1,23 @@
-# Web platform agent guide
+# Web platform
 
-The repository root `AGENTS.md` and its canonical documents are authoritative.
-This file adds implementation rules for `apps/web/**`.
+Apply the root guide. Before changing behavior read the architecture, security
+model, capability baseline and development plan under docs/.
 
-## Ownership
+- src/WebApp.tsx owns presentation. src/services/webClient.ts adapts UI calls
+  to browser/client.ts, the authenticated REST/WebSocket transport. Authenticate
+  /api/events/ws in the first frame and consume tenant-filtered durable events.
+- server/ owns HTTP, WebSocket, auth, DTO mapping, wiring and static assets.
+  Keep routes thin and enforce current ownership at authorization entry points.
+- Under crates/, platform-contracts owns browser DTOs, profile-host owns the
+  native app-server JSONL process, run-orchestrator and git-runtime own leases,
+  recovery, mirrors and managed Workspaces. provider-service orchestrates typed
+  Provider CRUD. Keep credentials in secret-store.
 
-- `src/WebApp.tsx` and its component tree own browser presentation.
-  `src/services/webClient.ts` is its narrow current-contract UI adapter.
-- `browser/client.ts` owns the authenticated typed REST/WebSocket transport.
-  Browser adapters may translate current UI method shapes, but may not preserve
-  superseded project contracts, create a second Gateway protocol or expose raw
-  Runtime payloads.
-- `server/**` owns HTTP/WebSocket composition, authentication, authorization,
-  browser DTO mapping, Profile/Runner wiring, and static asset delivery.
-- `crates/profile-host` owns persistent Profile process lifecycle and the
-  native app-server JSONL connection.
-- `crates/run-orchestrator` and `crates/git-runtime` own Run leases, recovery,
-  private mirrors, explicit managed Workspace lifecycle and Git operations.
-  Workspaces are independent authorized execution roots; Threads select a
-  `cwd`, and neither Threads nor Runs implicitly own checkouts.
-- `crates/provider-service` owns Provider CRUD orchestration through typed
-  app-server methods; secrets remain in `crates/secret-store`.
-- `crates/platform-contracts` contains stable browser-facing DTOs. Generated
-  Codex protocol types remain internal contract facts.
+## Checks
 
-## Hard boundaries
-
-- Do not add a desktop shell, sidecar daemon, loopback proxy, native window API,
-  or platform-specific release pipeline.
-- Do not expose raw app-server JSON-RPC, request IDs, filesystem paths,
-  credentials, or configuration key paths to the browser.
-- Browser subscriptions use `/api/events/ws`, authenticate in the first frame,
-  and deliver tenant-filtered, durable platform projections.
-- Browser requests never supply a trusted server-local path. Resolve Workspace
-  IDs through authorized platform records, validate each Codex `cwd` against
-  the resulting roots, and allow multiple Threads to use the same authorized
-  Workspace.
-- Do not duplicate Thread/Turn history, compaction, memory, skills, plugins,
-  MCP, or multi-agent scheduling in the platform.
-- Do not hand-edit generated Codex schemas or TypeScript. Regenerate them from
-  the checked-in Runtime.
-- Render capability state only from typed Runtime discovery, generated
-  contracts or authoritative platform records. Show unsupported capabilities
-  as explicitly unavailable; do not infer or silently substitute them.
-
-## Changes
-
-1. Read `docs/architecture.md`, `docs/security-model.md`,
-   `docs/capability-baseline.md` and `docs/development-plan.md` before changing
-   behavior in the affected boundary.
-2. Put behavior in the owning crate and keep routes thin.
-3. Authorization-sensitive changes must preserve typed resource ownership and
-   authorization entry points. The complete cross-tenant denial matrix is
-   mandatory before enabling multi-user operation.
-4. Persist a safe event/approval projection before broadcasting it.
-5. For Runtime contract changes, regenerate the bundle and run the real
-   app-server smoke.
-6. Keep `npm run check:no-desktop` passing.
-
-## Validation
-
-For browser-only changes:
-
-```bash
-npm run lint
-npm run typecheck
-npm run test
-npm run build
-```
-
-For platform Rust changes:
-
-```bash
-(cd apps/web && cargo fmt --all --check)
-./scripts/test-web-rust.sh
-```
-
-Run the wrapper from the repository root. It executes
-`cargo test --workspace --locked --profile ci-test` while preserving Cargo's
-normal build outputs for later incremental runs.
-
-For security or persistence changes, also run ignored PostgreSQL integration
-tests with a disposable `TEST_DATABASE_URL`. Cross-project protocol changes
-also require the owner Codex `schema_fixtures` drift gate and
-`npm run smoke:codex-app-server` against official `initialize` and
-`thread/list`.
+- From apps/web run npm run check:no-desktop. For browser changes also run
+  npm run lint, npm run typecheck, npm run test and npm run build.
+- For platform Rust run cargo fmt --all --check in apps/web and
+  ./scripts/test-web-rust.sh from the repository root.
+- For security or persistence also run ignored PostgreSQL integration tests
+  with a disposable TEST_DATABASE_URL. Apply root protocol gates when relevant.
