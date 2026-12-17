@@ -15,14 +15,13 @@ import stat
 import subprocess
 import tempfile
 import time
+import tomllib
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
-
-import tomllib
 
 try:  # pragma: no cover - the supported launcher platforms are POSIX.
     import fcntl
@@ -123,6 +122,19 @@ class MaterializedToolServer:
     startup_timeout_sec: int | None
     tool_timeout_sec: int | None
 
+    def runtime_config(self) -> dict[str, Any]:
+        config: dict[str, Any] = {
+            "command": str(self.command),
+            "args": list(self.args),
+            "env": dict(self.env),
+            "env_vars": list(self.env_vars),
+        }
+        if self.startup_timeout_sec is not None:
+            config["startup_timeout_sec"] = self.startup_timeout_sec
+        if self.tool_timeout_sec is not None:
+            config["tool_timeout_sec"] = self.tool_timeout_sec
+        return config
+
 
 @dataclass(frozen=True)
 class MaterializedCapabilityRoot:
@@ -221,12 +233,14 @@ def prepare_tool_composition(
     fingerprint = _preparation_fingerprint(declared, identities, platform_packages)
     output_root, existing_marker = _inspect_owned_output_root(output_root, source_root)
     build_store_root = _absolute_directory(build_store_root, "build store root")
+    descriptor_path = output_root / PREPARED_DESCRIPTOR
+    reused = None
     if (
         existing_marker is not None
         and existing_marker.get("preparationFingerprint") == fingerprint
     ):
         reused = _load_prepared_composition(
-            output_root / PREPARED_DESCRIPTOR,
+            descriptor_path,
             existing_marker.get("compositionDescriptorSha256"),
         )
         if reused is not None:
@@ -238,56 +252,28 @@ def prepare_tool_composition(
                 # An owned descriptor from the pre-shared-store layout is a
                 # cache miss. It is never used as a runtime fallback.
                 reused = None
-        if reused is not None:
-            _write_prepared_descriptor(
-                output_root / PREPARED_DESCRIPTOR,
-                composition_descriptor_sha256,
-                reused.capability_roots,
-                deliveries,
-            )
-            _write_owner_marker(output_root, source_root, composition_descriptor_sha256, fingerprint)
-            return PreparedToolComposition(
-                output_root / PREPARED_DESCRIPTOR,
-                reused.capability_roots,
-                "reused",
-                tuple(deliveries),
-            )
 
-    _, prepared_roots, build_state = _ensure_shared_build(
-        declared=declared,
-        identities=identities,
-        platform_packages=platform_packages,
-        fingerprint=fingerprint,
-        build_store_root=build_store_root,
-        environment=environment,
-        runner=runner,
-    )
-    descriptor_path = output_root / PREPARED_DESCRIPTOR
-    if existing_marker is None:
-        # A fresh output root has no ownership marker yet. Publish the marker
-        # first so a descriptor-write interruption remains repairable on the
-        # next invocation without accepting an unowned directory.
-        _write_owner_marker(output_root, source_root, composition_descriptor_sha256, fingerprint)
-        _write_prepared_descriptor(
-            descriptor_path,
-            composition_descriptor_sha256,
-            tuple(prepared_roots),
-            deliveries,
-        )
+    if reused is not None:
+        prepared_roots, build_state = reused.capability_roots, reused.state
     else:
-        # For an owned root, keep the old marker until the new descriptor has
-        # been atomically written. A marker failure then leaves a recoverable
-        # old/new mismatch instead of two stale claims.
-        _write_prepared_descriptor(
-            descriptor_path,
-            composition_descriptor_sha256,
-            tuple(prepared_roots),
-            deliveries,
+        prepared_roots, build_state = _ensure_shared_build(
+            declared=declared,
+            identities=identities,
+            platform_packages=platform_packages,
+            fingerprint=fingerprint,
+            build_store_root=build_store_root,
+            environment=environment,
+            runner=runner,
         )
+
+    # Claim a fresh root before publishing. On replacement keep the old marker
+    # until the descriptor is durable so either interruption is repairable.
+    if existing_marker is None:
         _write_owner_marker(output_root, source_root, composition_descriptor_sha256, fingerprint)
-    return PreparedToolComposition(
-        descriptor_path, tuple(prepared_roots), build_state, tuple(deliveries)
-    )
+    _write_prepared_descriptor(descriptor_path, composition_descriptor_sha256, prepared_roots, deliveries)
+    if existing_marker is not None:
+        _write_owner_marker(output_root, source_root, composition_descriptor_sha256, fingerprint)
+    return PreparedToolComposition(descriptor_path, prepared_roots, build_state, tuple(deliveries))
 
 
 def _roots_are_legacy_output(
@@ -317,7 +303,7 @@ def _ensure_shared_build(
     build_store_root: Path,
     environment: Mapping[str, str],
     runner: CommandRunner,
-) -> tuple[Path, tuple[PreparedCapabilityRoot, ...], Literal["built", "reused"]]:
+) -> tuple[tuple[PreparedCapabilityRoot, ...], Literal["built", "reused"]]:
     builds_root = build_store_root / BUILD_DIRECTORY
     staging_root = build_store_root / BUILD_STAGING_DIRECTORY
     builds_root.mkdir(parents=True, exist_ok=True)
@@ -331,13 +317,14 @@ def _ensure_shared_build(
                     "OutputConflict", str(target), "shared build target must be a directory"
                 )
             prepared_roots = _load_build_manifest(target, fingerprint)
-            return target, prepared_roots, "reused"
+            return prepared_roots, "reused"
 
         staging = Path(tempfile.mkdtemp(prefix=f"{fingerprint}-", dir=staging_root))
         try:
             prepared_roots: list[PreparedCapabilityRoot] = []
             cache_root = build_store_root / BUILD_CACHE_DIRECTORY
             cache_root.mkdir(parents=True, exist_ok=True)
+            executables = {name: identity[0] for name, identity in identities.items()}
             for tool, manifest in declared:
                 prepared_roots.append(
                     _prepare_tool(
@@ -347,7 +334,7 @@ def _ensure_shared_build(
                         cache_root,
                         environment,
                         runner,
-                        {name: identity[0] for name, identity in identities.items()},
+                        executables,
                         platform_packages,
                     )
                 )
@@ -367,8 +354,8 @@ def _ensure_shared_build(
                 except ToolEnvironmentError:
                     raise error
                 shutil.rmtree(staging, ignore_errors=True)
-                return target, winner, "reused"
-            return target, final_roots, "built"
+                return winner, "reused"
+            return final_roots, "built"
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
             raise
@@ -415,32 +402,15 @@ def _rewrite_prepared_roots(
             ) from error
         return new_root / relative
 
+    def relocate(server: PreparedToolServer) -> PreparedToolServer:
+        bindings = tuple(dict(binding) for binding in server.env_bindings)
+        for binding in bindings:
+            if "resolvedRoot" in binding:
+                binding["resolvedRoot"] = str(rewrite(Path(binding["resolvedRoot"])))
+        return replace(server, command=rewrite(server.command), env_bindings=bindings)
+
     return tuple(
-        PreparedCapabilityRoot(
-            root.id,
-            tuple(
-                PreparedToolServer(
-                    server.id,
-                    rewrite(server.command),
-                    server.args,
-                    tuple(
-                        {
-                            **binding,
-                            **(
-                                {"resolvedRoot": str(rewrite(Path(binding["resolvedRoot"])))}
-                                if "resolvedRoot" in binding
-                                else {}
-                            ),
-                        }
-                        for binding in server.env_bindings
-                    ),
-                    server.startup_timeout_sec,
-                    server.tool_timeout_sec,
-                )
-                for server in root.servers
-            ),
-        )
-        for root in roots
+        replace(root, servers=tuple(map(relocate, root.servers))) for root in roots
     )
 
 
@@ -756,17 +726,7 @@ def materialize_capability_roots(
                 tool_timeout_sec=server.tool_timeout_sec,
             )
             servers.append(materialized)
-            transport: dict[str, Any] = {
-                "command": str(server.command),
-                "args": list(server.args),
-                "env": literal_env,
-                "env_vars": inherited,
-            }
-            if server.startup_timeout_sec is not None:
-                transport["startup_timeout_sec"] = server.startup_timeout_sec
-            if server.tool_timeout_sec is not None:
-                transport["tool_timeout_sec"] = server.tool_timeout_sec
-            projection_servers[server.id] = transport
+            projection_servers[server.id] = materialized.runtime_config()
         (projection_root / ".codex-plugin" / "plugin.json").write_text(
             json.dumps(
                 {

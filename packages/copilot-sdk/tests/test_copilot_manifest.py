@@ -368,79 +368,29 @@ display_name = "Map"
         )
         self.assert_code("invalid_field")
 
-    def test_rejects_transport_cwd_in_role_mcp_server_policy(self) -> None:
+    def test_rejects_invalid_role_mcp_policy(self) -> None:
         role = self.root / "agents" / "planner.toml"
-        role.write_text(
-            role.read_text(encoding="utf-8") + 'cwd = "/private/tool-source"\n',
-            encoding="utf-8",
-        )
-
-        with self.assertRaises(CopilotPackageError) as caught:
-            validate_copilot_package(self.root)
-
-        self.assertEqual(caught.exception.code, "invalid_field")
-        self.assertEqual(
-            caught.exception.relative_path,
-            "agents/planner.toml.plugins.routes.mcp_servers.routing_api.cwd",
-        )
-
-    def test_rejects_non_boolean_required_role_mcp_policy(self) -> None:
-        role = self.root / "agents" / "planner.toml"
-        role.write_text(
-            role.read_text(encoding="utf-8").replace(
-                "required = true", 'required = "yes"'
-            ),
-            encoding="utf-8",
-        )
-
-        with self.assertRaises(CopilotPackageError) as caught:
-            validate_copilot_package(self.root)
-
-        self.assertEqual(caught.exception.code, "invalid_type")
-        self.assertEqual(
-            caught.exception.relative_path,
-            "agents/planner.toml.plugins.routes.mcp_servers.routing_api.required",
-        )
+        valid = role.read_text(encoding="utf-8")
+        for field, policy, code in (
+            ("cwd", valid + 'cwd = "/private/tool-source"\n', "invalid_field"),
+            ("enabled_tools", valid + 'enabled_tools = ["health"]\n', "invalid_field"),
+            ("required", valid.replace("required = true", 'required = "yes"'), "invalid_type"),
+            ("omit_tools_from", valid.replace('["direct"]', '["untrusted"]'), "invalid_type"),
+        ):
+            with self.subTest(field=field):
+                role.write_text(policy, encoding="utf-8")
+                with self.assertRaises(CopilotPackageError) as caught:
+                    validate_copilot_package(self.root)
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(
+                    caught.exception.relative_path,
+                    f"agents/planner.toml.plugins.routes.mcp_servers.routing_api.{field}",
+                )
 
     def test_accepts_runtime_selected_exposure_without_an_omission_policy(self) -> None:
         role = self.root / "agents" / "planner.toml"
         role.write_text(role.read_text().replace('omit_tools_from = ["direct"]\n', ""))
         validate_copilot_package(self.root)
-
-    def test_rejects_invalid_deferred_role_mcp_policy_surface(self) -> None:
-        role = self.root / "agents" / "planner.toml"
-        role.write_text(
-            role.read_text(encoding="utf-8").replace(
-                'omit_tools_from = ["direct"]',
-                'omit_tools_from = ["untrusted"]',
-            ),
-            encoding="utf-8",
-        )
-
-        with self.assertRaises(CopilotPackageError) as caught:
-            validate_copilot_package(self.root)
-
-        self.assertEqual(caught.exception.code, "invalid_type")
-        self.assertEqual(
-            caught.exception.relative_path,
-            "agents/planner.toml.plugins.routes.mcp_servers.routing_api.omit_tools_from",
-        )
-
-    def test_rejects_role_tool_name_allowlist(self) -> None:
-        role = self.root / "agents" / "planner.toml"
-        role.write_text(
-            role.read_text(encoding="utf-8") + 'enabled_tools = ["health"]\n',
-            encoding="utf-8",
-        )
-
-        with self.assertRaises(CopilotPackageError) as caught:
-            validate_copilot_package(self.root)
-
-        self.assertEqual(caught.exception.code, "invalid_field")
-        self.assertEqual(
-            caught.exception.relative_path,
-            "agents/planner.toml.plugins.routes.mcp_servers.routing_api.enabled_tools",
-        )
 
     def test_rejects_missing_runtime_descriptor(self) -> None:
         (self.root / "tools/routes/runtime.toml").unlink()

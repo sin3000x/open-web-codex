@@ -9,11 +9,10 @@ import os
 import shutil
 import stat
 import tempfile
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-
-import tomllib
 
 from .copilot_manifest import CopilotPackageSummary, validate_copilot_package
 from .tool_environment import (
@@ -555,16 +554,7 @@ def _materialize_role(
                     str(agent.source),
                     f"MCP policy for {server_id!r} must be a table",
                 )
-            runtime_server: dict[str, Any] = {
-                "command": str(transport.command),
-                "args": list(transport.args),
-                "env": dict(transport.env),
-                "env_vars": list(transport.env_vars),
-            }
-            if transport.startup_timeout_sec is not None:
-                runtime_server["startup_timeout_sec"] = transport.startup_timeout_sec
-            if transport.tool_timeout_sec is not None:
-                runtime_server["tool_timeout_sec"] = transport.tool_timeout_sec
+            runtime_server = transport.runtime_config()
             allowed_policy = {
                 "enabled",
                 "required",

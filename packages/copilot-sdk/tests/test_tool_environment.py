@@ -83,6 +83,8 @@ class ToolEnvironmentTests(unittest.TestCase):
         commands: list[tuple[str, ...]] | None = None,
         environments: list[dict[str, str]] | None = None,
         run_command=None,
+        descriptor_hash: str = "a" * 64,
+        executable_mtime: int = 200,
     ):
         captured_commands = [] if commands is None else commands
         captured_environments = [] if environments is None else environments
@@ -108,13 +110,13 @@ class ToolEnvironmentTests(unittest.TestCase):
             tools=(ToolRuntimeSource("demo", tool, Path("tools/demo/runtime.toml")),),
             output_root=output_root,
             build_store_root=build_store_root,
-            composition_descriptor_sha256="a" * 64,
+            composition_descriptor_sha256=descriptor_hash,
             host_environment={"PATH": os.environ["PATH"]},
             run_command=fake_run,
             executable_identity_resolver=lambda name, env: (
                 Path("/fake") / name,
                 100,
-                200,
+                executable_mtime,
             ),
         )
 
@@ -735,37 +737,20 @@ class ToolEnvironmentTests(unittest.TestCase):
             self.assertIn("--no-build-isolation", wheel_command)
             self.assertTrue((process_data / "prepared/.copilot-tool-environment.json").is_file())
             built_command_count = len(commands)
-            rebuilt = prepare_tool_composition(
-                source_root=root,
-                tools=(ToolRuntimeSource("demo", tool, Path("tools/demo/runtime.toml")),),
-                output_root=process_data / "prepared",
-                build_store_root=process_data / "build-store",
-                composition_descriptor_sha256="abc",
-                host_environment={"PATH": os.environ["PATH"]},
-                run_command=fake_run,
-                executable_identity_resolver=lambda name, env: (
-                    Path("/fake") / name,
-                    100,
-                    200,
-                ),
-            )
+
+            def rebuild(descriptor_hash="abc", executable_mtime=200):
+                return self._prepare_fake(
+                    root, tool, process_data / "prepared", process_data / "build-store",
+                    run_command=fake_run,
+                    descriptor_hash=descriptor_hash,
+                    executable_mtime=executable_mtime,
+                )
+
+            rebuilt = rebuild()
             self.assertEqual(rebuilt.descriptor_path, prepared.descriptor_path)
             self.assertEqual(rebuilt.state, "reused")
             self.assertEqual(len(commands), built_command_count)
-            prompt_only_change = prepare_tool_composition(
-                source_root=root,
-                tools=(ToolRuntimeSource("demo", tool, Path("tools/demo/runtime.toml")),),
-                output_root=process_data / "prepared",
-                build_store_root=process_data / "build-store",
-                composition_descriptor_sha256="def",
-                host_environment={"PATH": os.environ["PATH"]},
-                run_command=fake_run,
-                executable_identity_resolver=lambda name, env: (
-                    Path("/fake") / name,
-                    100,
-                    200,
-                ),
-            )
+            prompt_only_change = rebuild("def")
             self.assertEqual(prompt_only_change.state, "reused")
             self.assertEqual(len(commands), built_command_count)
             self.assertEqual(
@@ -800,59 +785,20 @@ class ToolEnvironmentTests(unittest.TestCase):
                 path = tool / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(contents, encoding="utf-8")
-            ignored_mutation = prepare_tool_composition(
-                source_root=root,
-                tools=(ToolRuntimeSource("demo", tool, Path("tools/demo/runtime.toml")),),
-                output_root=process_data / "prepared",
-                build_store_root=process_data / "build-store",
-                composition_descriptor_sha256="abc",
-                host_environment={"PATH": os.environ["PATH"]},
-                run_command=fake_run,
-                executable_identity_resolver=lambda name, env: (
-                    Path("/fake") / name,
-                    100,
-                    200,
-                ),
-            )
+            ignored_mutation = rebuild()
             self.assertEqual(ignored_mutation.state, "reused")
             self.assertEqual(len(commands), built_command_count)
 
             (tool / "demo/source.py").parent.mkdir(exist_ok=True)
             (tool / "demo/source.py").write_text("changed", encoding="utf-8")
-            changed = prepare_tool_composition(
-                source_root=root,
-                tools=(ToolRuntimeSource("demo", tool, Path("tools/demo/runtime.toml")),),
-                output_root=process_data / "prepared",
-                build_store_root=process_data / "build-store",
-                composition_descriptor_sha256="abc",
-                host_environment={"PATH": os.environ["PATH"]},
-                run_command=fake_run,
-                executable_identity_resolver=lambda name, env: (
-                    Path("/fake") / name,
-                    100,
-                    200,
-                ),
-            )
+            changed = rebuild()
             self.assertEqual(changed.state, "built")
             self.assertIn("demo/source.py", staged_source_files[-1])
             self.assertTrue(
                 all(relative not in staged_source_files[-1] for relative in excluded_entries)
             )
             after_source_change = len(commands)
-            identity_changed = prepare_tool_composition(
-                source_root=root,
-                tools=(ToolRuntimeSource("demo", tool, Path("tools/demo/runtime.toml")),),
-                output_root=process_data / "prepared",
-                build_store_root=process_data / "build-store",
-                composition_descriptor_sha256="abc",
-                host_environment={"PATH": os.environ["PATH"]},
-                run_command=fake_run,
-                executable_identity_resolver=lambda name, env: (
-                    Path("/fake") / name,
-                    100,
-                    201,
-                ),
-            )
+            identity_changed = rebuild(executable_mtime=201)
             self.assertEqual(identity_changed.state, "built")
             self.assertGreater(len(commands), after_source_change)
             descriptor_server = json.loads(
@@ -1014,7 +960,6 @@ class ToolEnvironmentTests(unittest.TestCase):
             root = Path(directory)
             tool = self._write_python_tool(root)
             output = root / "prepared"
-            identity = lambda name, env: (Path("/fake/python3"), 100, 200)
 
             def fail(command, cwd, environment):
                 raise ToolEnvironmentError(
@@ -1022,41 +967,11 @@ class ToolEnvironmentTests(unittest.TestCase):
                 )
 
             with self.assertRaises(ToolEnvironmentError):
-                prepare_tool_composition(
-                    source_root=root,
-                    tools=(ToolRuntimeSource("demo", tool, Path("tools/demo/runtime.toml")),),
-                    output_root=output,
-                    build_store_root=root / "build-store",
-                    composition_descriptor_sha256="abc",
-                    host_environment={"PATH": os.environ["PATH"]},
-                    run_command=fail,
-                    executable_identity_resolver=identity,
-                )
+                self._prepare_fake(root, tool, output, root / "build-store", run_command=fail)
             self.assertFalse((output / ".copilot-tool-environment.json").exists())
             self.assertFalse((output / "copilot-sdk/prepared-tools.v1.json").exists())
 
-            def succeed(command, cwd, environment):
-                if command[1:3] == ("-m", "venv"):
-                    python = Path(command[-1]) / "bin/python"
-                    python.parent.mkdir(parents=True)
-                    python.write_text("python", encoding="utf-8")
-                elif "wheel" in command:
-                    wheel_dir = Path(command[command.index("--wheel-dir") + 1])
-                    wheel_dir.mkdir(parents=True, exist_ok=True)
-                    (wheel_dir / "demo-0.1.0-py3-none-any.whl").write_text(
-                        "wheel", encoding="utf-8"
-                    )
-
-            prepared = prepare_tool_composition(
-                source_root=root,
-                tools=(ToolRuntimeSource("demo", tool, Path("tools/demo/runtime.toml")),),
-                output_root=output,
-                build_store_root=root / "build-store",
-                composition_descriptor_sha256="abc",
-                host_environment={"PATH": os.environ["PATH"]},
-                run_command=succeed,
-                executable_identity_resolver=identity,
-            )
+            prepared = self._prepare_fake(root, tool, output, root / "build-store")
             self.assertEqual(prepared.state, "built")
             self.assertTrue(prepared.descriptor_path.is_file())
 
@@ -1070,18 +985,7 @@ class ToolEnvironmentTests(unittest.TestCase):
             sentinel.write_text("foreign", encoding="utf-8")
 
             with self.assertRaises(ToolEnvironmentError) as caught:
-                prepare_tool_composition(
-                    source_root=root,
-                    tools=(ToolRuntimeSource("demo", tool, Path("tools/demo/runtime.toml")),),
-                output_root=output,
-                build_store_root=root / "build-store",
-                    composition_descriptor_sha256="abc",
-                    host_environment={"PATH": os.environ["PATH"]},
-                    run_command=lambda command, cwd, environment: None,
-                    executable_identity_resolver=lambda name, env: (
-                        Path("/fake/python3"), 100, 200
-                    ),
-                )
+                self._prepare_fake(root, tool, output, root / "build-store")
             self.assertEqual(caught.exception.code, "OutputConflict")
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "foreign")
 
