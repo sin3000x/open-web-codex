@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 from _network_fixtures import (
     TEST_INPUT_IDENTITY,
+    build_cost_matrix,
+    build_haversine_route_matrix,
     indonesia_current_assignments,
     indonesia_network_fixture,
 )
@@ -24,7 +26,6 @@ from supply_chain_planner.delivery.report_service import (
     render_network_planning_report_markdown,
 )
 from supply_chain_planner.delivery.schemas import model_schema
-from supply_chain_planner.network.matrix import build_cost_matrix, build_haversine_route_matrix
 from supply_chain_planner.network.matrix_models import (
     AllWarehousesScope,
     CostCalculationPolicy,
@@ -47,18 +48,6 @@ from supply_chain_planner.network.solver import (
     solve_p_median_stage,
     summarize_assignment_cost,
 )
-
-
-def _with_identity(function):
-    def call(*args, **kwargs):
-        kwargs.setdefault("input_identity", TEST_INPUT_IDENTITY)
-        return function(*args, **kwargs)
-
-    return call
-
-
-build_cost_matrix = _with_identity(build_cost_matrix)
-build_haversine_route_matrix = _with_identity(build_haversine_route_matrix)
 
 
 @dataclass(frozen=True)

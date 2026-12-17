@@ -1374,15 +1374,22 @@ def test_same_role_units_merge_exact_duplicates_and_block_conflicts_no_write(
     assert not (tmp_path / f"{PREPARED_OUTPUT_DIR}/conflict.json").exists()
 
 
-def test_geography_error_is_attributed_to_warehouse_unit_not_first_demand_unit(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("filename", "warehouse_id", "existing", "role", "output"),
+    [
+        ("warehouse.csv", "W-1", "true", SourceRole.EXISTING_WAREHOUSE, "geo-error.json"),
+        ("candidate.csv", "W-CAND", "false", SourceRole.CANDIDATE_WAREHOUSE, "candidate-geo-error.json"),
+    ],
+)
+def test_geography_error_is_attributed_to_selected_warehouse_unit(
+    tmp_path, monkeypatch, filename, warehouse_id, existing, role, output
 ) -> None:
     (tmp_path / "demand.csv").write_text(
         "city_id,city_name,demand_quantity\nC-1,Jakarta,10\n", encoding="utf-8"
     )
-    (tmp_path / "warehouse.csv").write_text(
+    (tmp_path / filename).write_text(
         "warehouse_id,warehouse_name,warehouse_type,city_id,city_name,is_existing\n"
-        "W-1,Unknown,center,C-2,Unknown,true\n",
+        f"{warehouse_id},Unknown,center,C-2,Unknown,{existing}\n",
         encoding="utf-8",
     )
     (tmp_path / "admin.json").write_text(
@@ -1405,7 +1412,7 @@ def test_geography_error_is_attributed_to_warehouse_unit_not_first_demand_unit(
     _use_store(tmp_path, monkeypatch)
     ctx = _context(tmp_path)
     profile = data_server.inspect_workspace_sources(
-        ["demand.csv", "warehouse.csv", "admin.json"],
+        ["demand.csv", filename, "admin.json"],
         ctx=ctx,
         country_code="ID",
     ).structuredContent
@@ -1414,72 +1421,19 @@ def test_geography_error_is_attributed_to_warehouse_unit_not_first_demand_unit(
         profile["inspected_relative_paths"],
         [
             SourceSelection(relative_path="demand.csv", unit_ref="table", role=SourceRole.DEMAND),
-            SourceSelection(relative_path="warehouse.csv", unit_ref="table", role=SourceRole.EXISTING_WAREHOUSE),
+            SourceSelection(relative_path=filename, unit_ref="table", role=role),
         ],
         "ID",
-        f"{PREPARED_OUTPUT_DIR}/geo-error.json",
+        f"{PREPARED_OUTPUT_DIR}/{output}",
         ctx,
         administrative_catalog_relative_path="admin.json",
     )
     payload = result.model_dump(mode="json", by_alias=True)
     assert payload["outcome"] == "needs_input"
-    assert all(item["relative_path"] == "warehouse.csv" for item in payload["requirements"])
-    assert all(item["candidate_roles"] == ["existing_warehouse"] for item in payload["requirements"])
-    assert not (tmp_path / f"{PREPARED_OUTPUT_DIR}/geo-error.json").exists()
-
-
-def test_candidate_geography_error_is_attributed_to_candidate_unit(
-    tmp_path, monkeypatch
-) -> None:
-    (tmp_path / "demand.csv").write_text(
-        "city_id,city_name,demand_quantity\nC-1,Jakarta,10\n", encoding="utf-8"
-    )
-    (tmp_path / "candidate.csv").write_text(
-        "warehouse_id,warehouse_name,warehouse_type,city_id,city_name,is_existing\n"
-        "W-CAND,Unknown,center,C-2,Unknown,false\n",
-        encoding="utf-8",
-    )
-    (tmp_path / "admin.json").write_text(
-        json.dumps(
-            {
-                "country_code": "ID",
-                "admin_level": "city",
-                "rows": [
-                    {
-                        "city_id": "C-1",
-                        "city_name": "Jakarta",
-                        "longitude": 106.8,
-                        "latitude": -6.2,
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    _use_store(tmp_path, monkeypatch)
-    ctx = _context(tmp_path)
-    profile = data_server.inspect_workspace_sources(
-        ["demand.csv", "candidate.csv", "admin.json"],
-        ctx=ctx,
-        country_code="ID",
-    ).structuredContent
-    result = data_server.prepare_network_input(
-        SourceInspectionIdentity.model_validate(profile["inspection_identity"]),
-        profile["inspected_relative_paths"],
-        [
-            SourceSelection(relative_path="demand.csv", unit_ref="table", role=SourceRole.DEMAND),
-            SourceSelection(relative_path="candidate.csv", unit_ref="table", role=SourceRole.CANDIDATE_WAREHOUSE),
-        ],
-        "ID",
-        f"{PREPARED_OUTPUT_DIR}/candidate-geo-error.json",
-        ctx,
-        administrative_catalog_relative_path="admin.json",
-    )
-    payload = result.model_dump(mode="json", by_alias=True)
-    assert payload["outcome"] == "needs_input"
-    assert all(item["relative_path"] == "candidate.csv" for item in payload["requirements"])
-    assert all(item["candidate_roles"] == ["candidate_warehouse"] for item in payload["requirements"])
-    assert not (tmp_path / f"{PREPARED_OUTPUT_DIR}/candidate-geo-error.json").exists()
+    assert payload["requirements"]
+    assert all(item["relative_path"] == filename for item in payload["requirements"])
+    assert all(item["candidate_roles"] == [role.value] for item in payload["requirements"])
+    assert not (tmp_path / f"{PREPARED_OUTPUT_DIR}/{output}").exists()
 
 
 def test_administrative_catalog_exception_is_attributed_to_admin_document(

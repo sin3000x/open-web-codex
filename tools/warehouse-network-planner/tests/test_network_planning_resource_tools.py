@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1023,29 +1024,24 @@ def test_prepared_input_drives_baseline_optimization_map_and_report(
     )
 
 
+def _solve_minimum(ctx, prepared_path, routes, costs):
+    result = facility_tools.solve_p_median(
+        prepared_path,
+        routes,
+        costs,
+        MinimumFeasibleOpeningPolicy(maximum_number_to_open=3),
+        KeepAllExistingWarehousePolicy(),
+        [12],
+        30,
+        ctx,
+        service_constraints=[ServiceCoverageConstraint(target_hours=12, minimum_coverage=0.9)],
+    )
+    assert result.structuredContent is not None
+    return result
+
+
 def test_minimum_feasible_requires_service_constraints(tmp_path: Path, monkeypatch) -> None:
-    workspace, _store = _runtime(tmp_path, monkeypatch)
-    ctx = _context(workspace)
-    prepared_path = _prepared_input(workspace)
-    routes = _ref(
-        route_tools.prepare_route_matrix(
-            prepared_path,
-            "haversine",
-            ctx,
-            warehouse_scope=AllWarehousesScope(),
-            detour_coefficient=1.2,
-            average_speed_kph=42,
-        )
-    )
-    costs = _ref(
-        cost_tools.plan_cost_matrix(
-            prepared_path,
-            AllWarehousesScope(),
-            ctx,
-            cost_policy=ExplicitCostPolicy(rules=_cost_policy().rules),
-            route_matrix_ref=routes,
-        )
-    )
+    _workspace, ctx, prepared_path, routes, costs = _pmedian_fixture(tmp_path, monkeypatch)
     with pytest.raises(
         ProviderContractError,
         match="p_median_minimum_feasible_requires_service_constraints",
@@ -1062,194 +1058,44 @@ def test_minimum_feasible_requires_service_constraints(tmp_path: Path, monkeypat
         )
 
 
-def test_minimum_feasible_retains_stage1_when_stage2_times_out(
-    tmp_path: Path, monkeypatch
-) -> None:
-    workspace, _store = _runtime(tmp_path, monkeypatch)
-    ctx = _context(workspace)
-    prepared_path = _prepared_input(workspace)
-    routes = _ref(
-        route_tools.prepare_route_matrix(
-            prepared_path,
-            "haversine",
-            ctx,
-            warehouse_scope=AllWarehousesScope(),
-            detour_coefficient=1.2,
-            average_speed_kph=42,
-        )
-    )
-    costs = _ref(
-        cost_tools.plan_cost_matrix(
-            prepared_path,
-            AllWarehousesScope(),
-            ctx,
-            cost_policy=ExplicitCostPolicy(rules=_cost_policy().rules),
-            route_matrix_ref=routes,
-        )
-    )
-    real_stage_solver = solve_p_median_stage
-    calls: list[str] = []
-
-    def fake_stage(*args, **kwargs):
-        kind = kwargs.get("stage_kind", args[4])
-        calls.append(kind)
-        if kind == "minimum_cost":
-            return SolverStageOutcome(
-                kind,
-                "timeout",
-                "not_available",
-                None,
-                None,
-                None,
-                None,
-                0,
-            )
-        outcome = real_stage_solver(*args, **kwargs)
-        return SolverStageOutcome(
-            kind,
-            "feasible",
-            "feasible_only",
-            outcome.result,
-            outcome.selected_number_to_open,
-            outcome.objective_value,
-            outcome.best_bound,
-            outcome.branches,
-        )
-
-    monkeypatch.setattr(facility_tools, "solve_p_median_stage", fake_stage)
-    result = facility_tools.solve_p_median(
-        prepared_path,
-        routes,
-        costs,
-        MinimumFeasibleOpeningPolicy(maximum_number_to_open=3),
-        KeepAllExistingWarehousePolicy(),
-        [12],
-        30,
-        ctx,
-        service_constraints=[ServiceCoverageConstraint(target_hours=12, minimum_coverage=0.9)],
-    )
-    assert result.structuredContent is not None
-    assert calls == ["minimum_openings", "minimum_cost"]
-    assert result.structuredContent["status"] == "feasible"
-    assert result.structuredContent["optimality"] == "feasible_only"
-    assert result.structuredContent["selected_number_to_open"] == 2
-    assert [stage["status"] for stage in result.structuredContent["solver_stages"]] == [
-        "feasible",
-        "timeout",
-    ]
-
-
-@pytest.mark.parametrize("stage2_status", ["feasible", "timeout", "unavailable"])
-def test_minimum_feasible_stage2_statuses_retain_stage1(
-    tmp_path: Path, monkeypatch, stage2_status: str
+@pytest.mark.parametrize(
+    ("opening_status", "cost_status"),
+    [
+        ("feasible", "timeout"),
+        ("optimal", "feasible"),
+        ("optimal", "timeout"),
+        ("optimal", "unavailable"),
+        ("feasible", "optimal"),
+    ],
+)
+def test_minimum_feasible_retains_result_without_overstating_proof(
+    tmp_path: Path, monkeypatch, opening_status: str, cost_status: str
 ) -> None:
     _workspace, ctx, prepared_path, routes, costs = _pmedian_fixture(tmp_path, monkeypatch)
-    real_stage_solver = solve_p_median_stage
     calls: list[str] = []
 
     def fake_stage(*args, **kwargs):
         kind = args[4]
         calls.append(kind)
-        if kind == "minimum_openings":
-            outcome = real_stage_solver(*args, **kwargs)
-            return outcome
-        if stage2_status == "feasible":
-            first = real_stage_solver(
-                args[0],
-                args[1],
-                args[2],
-                args[3],
-                "minimum_cost",
-                args[5],
-                args[6],
-                args[7],
-                args[8],
-                args[9],
-                args[10],
-            )
-            return SolverStageOutcome(
-                kind,
-                "feasible",
-                "feasible_only",
-                first.result,
-                first.selected_number_to_open,
-                first.objective_value,
-                first.best_bound,
-                first.branches,
-            )
-        return SolverStageOutcome(
-            kind,
-            stage2_status,
-            "not_available",
-            None,
-            None,
-            None,
-            None,
-            0,
-        )
-
-    monkeypatch.setattr(facility_tools, "solve_p_median_stage", fake_stage)
-    result = facility_tools.solve_p_median(
-        prepared_path,
-        routes,
-        costs,
-        MinimumFeasibleOpeningPolicy(maximum_number_to_open=3),
-        KeepAllExistingWarehousePolicy(),
-        [12],
-        30,
-        ctx,
-        service_constraints=[ServiceCoverageConstraint(target_hours=12, minimum_coverage=0.9)],
-    )
-    assert result.structuredContent is not None
-    assert calls == ["minimum_openings", "minimum_cost"]
-    assert result.structuredContent["status"] == "feasible"
-    assert result.structuredContent["optimality"] == "feasible_only"
-    assert result.structuredContent["minimum_number_to_open_proven"] is True
-    assert len(result.structuredContent["solver_stages"]) == 2
-    assert result.structuredContent["selected_number_to_open"] == 2
-
-
-def test_minimum_feasible_stage1_feasible_stage2_optimal_is_not_proven(
-    tmp_path: Path, monkeypatch
-) -> None:
-    _workspace, ctx, prepared_path, routes, costs = _pmedian_fixture(tmp_path, monkeypatch)
-    real_stage_solver = solve_p_median_stage
-    calls: list[str] = []
-
-    def fake_stage(*args, **kwargs):
-        kind = args[4]
-        calls.append(kind)
-        outcome = real_stage_solver(*args, **kwargs)
-        if kind == "minimum_openings":
-            return SolverStageOutcome(
-                kind,
-                "feasible",
-                "feasible_only",
-                outcome.result,
-                outcome.selected_number_to_open,
-                outcome.objective_value,
-                outcome.best_bound,
-                outcome.branches,
-            )
+        status = opening_status if kind == "minimum_openings" else cost_status
+        if status in {"timeout", "unavailable"}:
+            return SolverStageOutcome(kind, status, "not_available", None, None, None, None, 0)
+        outcome = solve_p_median_stage(*args, **kwargs)
+        if status == "feasible":
+            return replace(outcome, status=status, optimality="feasible_only")
         return outcome
 
     monkeypatch.setattr(facility_tools, "solve_p_median_stage", fake_stage)
-    result = facility_tools.solve_p_median(
-        prepared_path,
-        routes,
-        costs,
-        MinimumFeasibleOpeningPolicy(maximum_number_to_open=3),
-        KeepAllExistingWarehousePolicy(),
-        [12],
-        30,
-        ctx,
-        service_constraints=[ServiceCoverageConstraint(target_hours=12, minimum_coverage=0.9)],
-    )
-    assert result.structuredContent is not None
+    result = _solve_minimum(ctx, prepared_path, routes, costs)
     assert calls == ["minimum_openings", "minimum_cost"]
     assert result.structuredContent["status"] == "feasible"
     assert result.structuredContent["optimality"] == "feasible_only"
-    assert result.structuredContent["minimum_number_to_open_proven"] is False
+    assert result.structuredContent["minimum_number_to_open_proven"] is (opening_status == "optimal")
+    assert result.structuredContent["selected_number_to_open"] == 2
+    assert [stage["status"] for stage in result.structuredContent["solver_stages"]] == [
+        opening_status,
+        cost_status,
+    ]
 
 
 @pytest.mark.parametrize("stage1_status", ["infeasible", "timeout", "unavailable"])
@@ -1273,18 +1119,7 @@ def test_minimum_feasible_stage1_terminal_does_not_run_stage2(
         )
 
     monkeypatch.setattr(facility_tools, "solve_p_median_stage", fake_stage)
-    result = facility_tools.solve_p_median(
-        prepared_path,
-        routes,
-        costs,
-        MinimumFeasibleOpeningPolicy(maximum_number_to_open=3),
-        KeepAllExistingWarehousePolicy(),
-        [12],
-        30,
-        ctx,
-        service_constraints=[ServiceCoverageConstraint(target_hours=12, minimum_coverage=0.9)],
-    )
-    assert result.structuredContent is not None
+    result = _solve_minimum(ctx, prepared_path, routes, costs)
     assert calls == ["minimum_openings"]
     assert result.structuredContent["status"] == stage1_status
     assert result.structuredContent["optimality"] == "not_available"
@@ -1301,18 +1136,7 @@ def test_minimum_feasible_stage1_solver_unavailable_is_typed_terminal(
         raise SolverUnavailable("test unavailable")
 
     monkeypatch.setattr(facility_tools, "solve_p_median_stage", unavailable)
-    result = facility_tools.solve_p_median(
-        prepared_path,
-        routes,
-        costs,
-        MinimumFeasibleOpeningPolicy(maximum_number_to_open=3),
-        KeepAllExistingWarehousePolicy(),
-        [12],
-        30,
-        ctx,
-        service_constraints=[ServiceCoverageConstraint(target_hours=12, minimum_coverage=0.9)],
-    )
-    assert result.structuredContent is not None
+    result = _solve_minimum(ctx, prepared_path, routes, costs)
     assert result.structuredContent["status"] == "unavailable"
     assert result.structuredContent["solver_stages"][0]["status"] == "unavailable"
 
@@ -1360,18 +1184,7 @@ def test_solver_stages_share_decreasing_remaining_budget(
         return real_stage_solver(*args, **kwargs)
 
     monkeypatch.setattr(facility_tools, "solve_p_median_stage", fake_stage)
-    result = facility_tools.solve_p_median(
-        prepared_path,
-        routes,
-        costs,
-        MinimumFeasibleOpeningPolicy(maximum_number_to_open=3),
-        KeepAllExistingWarehousePolicy(),
-        [12],
-        30,
-        ctx,
-        service_constraints=[ServiceCoverageConstraint(target_hours=12, minimum_coverage=0.9)],
-    )
-    assert result.structuredContent is not None
+    _solve_minimum(ctx, prepared_path, routes, costs)
     assert len(remaining) == 2
     assert 0 < remaining[1] < remaining[0] <= 30
 
@@ -1389,18 +1202,7 @@ def test_slow_solver_load_does_not_consume_the_stage_budget(
         return True
 
     monkeypatch.setattr(facility_tools, "preload_solver", slow_first_load)
-    result = facility_tools.solve_p_median(
-        prepared_path,
-        routes,
-        costs,
-        MinimumFeasibleOpeningPolicy(maximum_number_to_open=3),
-        KeepAllExistingWarehousePolicy(),
-        [12],
-        30,
-        ctx,
-        service_constraints=[ServiceCoverageConstraint(target_hours=12, minimum_coverage=0.9)],
-    )
-    assert result.structuredContent is not None
+    result = _solve_minimum(ctx, prepared_path, routes, costs)
     assert [stage["status"] for stage in result.structuredContent["solver_stages"]] == [
         "optimal",
         "optimal",
@@ -1421,18 +1223,7 @@ def test_budget_exhaustion_records_synthetic_stage2_timeout(
         return solve_p_median_stage(*args, **kwargs)
 
     monkeypatch.setattr(facility_tools, "solve_p_median_stage", fake_stage)
-    result = facility_tools.solve_p_median(
-        prepared_path,
-        routes,
-        costs,
-        MinimumFeasibleOpeningPolicy(maximum_number_to_open=3),
-        KeepAllExistingWarehousePolicy(),
-        [12],
-        30,
-        ctx,
-        service_constraints=[ServiceCoverageConstraint(target_hours=12, minimum_coverage=0.9)],
-    )
-    assert result.structuredContent is not None
+    result = _solve_minimum(ctx, prepared_path, routes, costs)
     assert calls == ["minimum_openings"]
     assert result.structuredContent["status"] == "feasible"
     assert result.structuredContent["optimality"] == "feasible_only"

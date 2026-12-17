@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
-from supply_chain_planner.network.matrix import build_haversine_route_matrix
+from supply_chain_planner.network import matrix
 from supply_chain_planner.network.matrix_models import (
     AllWarehousesScope,
     CostMatrix,
@@ -21,6 +22,14 @@ from supply_chain_planner.network.models import (
 )
 
 TEST_INPUT_IDENTITY = PlanningInputIdentity(content_sha256="0" * 64)
+
+# Explicit input_identity overrides remain available for mismatch tests.
+build_cost_matrix = partial(matrix.build_cost_matrix, input_identity=TEST_INPUT_IDENTITY)
+build_haversine_route_matrix = partial(matrix.build_haversine_route_matrix, input_identity=TEST_INPUT_IDENTITY)
+build_provided_route_matrix = partial(matrix.build_provided_route_matrix, input_identity=TEST_INPUT_IDENTITY)
+build_route_matrix_with_reuse = partial(matrix.build_route_matrix_with_reuse, input_identity=TEST_INPUT_IDENTITY)
+plan_route_matrix = partial(matrix.plan_route_matrix, input_identity=TEST_INPUT_IDENTITY)
+register_navigation_route_matrix = partial(matrix.register_navigation_route_matrix, input_identity=TEST_INPUT_IDENTITY)
 
 
 @dataclass(frozen=True)
@@ -198,7 +207,6 @@ def route_matrix(case: NetworkFixture):
         case.warehouses,
         detour_coefficient=1.2,
         average_speed_kph=40,
-        input_identity=TEST_INPUT_IDENTITY,
     )
 
 

@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 from _network_fixtures import (
     TEST_INPUT_IDENTITY,
+    build_cost_matrix,
+    build_haversine_route_matrix,
     indonesia_network_fixture,
     indonesia_route_quotes,
     network_case,
@@ -13,8 +15,6 @@ from _network_fixtures import (
 )
 from pydantic import ValidationError
 from supply_chain_planner.network.matrix import (
-    build_cost_matrix,
-    build_haversine_route_matrix,
     derive_observed_quote_mean_cost_policy,
 )
 from supply_chain_planner.network.matrix_models import (
@@ -25,18 +25,6 @@ from supply_chain_planner.network.matrix_models import (
     ObservedQuoteMeanCostEvidence,
     RouteCostQuote,
 )
-
-
-def _with_identity(function):
-    def call(*args, **kwargs):
-        kwargs.setdefault("input_identity", TEST_INPUT_IDENTITY)
-        return function(*args, **kwargs)
-
-    return call
-
-
-build_cost_matrix = _with_identity(build_cost_matrix)
-build_haversine_route_matrix = _with_identity(build_haversine_route_matrix)
 
 
 def _cost_policy(currency: str = "IDR") -> CostCalculationPolicy:

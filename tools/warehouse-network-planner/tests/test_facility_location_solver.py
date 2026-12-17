@@ -3,13 +3,14 @@ from __future__ import annotations
 import pytest
 from _network_fixtures import (
     TEST_INPUT_IDENTITY,
+    build_cost_matrix,
+    build_haversine_route_matrix,
     complete_cost_matrix,
     indonesia_network_fixture,
     network_case,
     route_matrix,
 )
 from pydantic import ValidationError
-from supply_chain_planner.network.matrix import build_cost_matrix, build_haversine_route_matrix
 from supply_chain_planner.network.matrix_models import (
     AllWarehousesScope,
     CostCalculationPolicy,
@@ -27,18 +28,6 @@ from supply_chain_planner.network.solver import (
     solve_p_median_stage,
     summarize_assignment_cost,
 )
-
-
-def _with_identity(function):
-    def call(*args, **kwargs):
-        kwargs.setdefault("input_identity", TEST_INPUT_IDENTITY)
-        return function(*args, **kwargs)
-
-    return call
-
-
-build_cost_matrix = _with_identity(build_cost_matrix)
-build_haversine_route_matrix = _with_identity(build_haversine_route_matrix)
 
 
 def test_p_median_keeps_fixed_existing_warehouses_and_opens_requested_candidates() -> None:
