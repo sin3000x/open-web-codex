@@ -528,6 +528,11 @@ else
   cargo_build_prefix=(cargo build --locked --profile dev-small)
 fi
 server_build_args=("${cargo_build_prefix[@]}" -p open-web-codex-server)
+# On macOS, stripping the SQLx proc macro can produce an unaligned Mach-O
+# string table that dyld rejects. Keep symbols only for this build-time library.
+if [[ "$OSTYPE" == darwin* && "$cargo_profile" == dev-small ]]; then
+  cargo_build_prefix+=(--config profile.dev-small.package.sqlx-macros.strip=false)
+fi
 codex_build_args=("${cargo_build_prefix[@]}" -p codex-cli --bin codex)
 code_mode_host_build_args=(
   "${cargo_build_prefix[@]}"
@@ -616,7 +621,7 @@ record_cargo_component_fingerprint() {
 }
 
 build_platform_server_and_record() {
-  build_platform_server
+  build_platform_server || return $?
   record_cargo_component_fingerprint \
     "$web_root" "platform-server" "$server_dep_info" "$server_bin" "$server_stamp" \
     "$server_build_command"
@@ -663,24 +668,24 @@ assert_reusable_outputs_current() {
 }
 
 build_both_codex_runtime_components() {
-  build_codex_runtime
+  build_codex_runtime || return $?
   record_cargo_component_fingerprint \
     "$runtime_root" "codex" "$codex_dep_info" "$codex_bin" "$codex_stamp" \
-    "$codex_build_command"
+    "$codex_build_command" || return $?
   record_cargo_component_fingerprint \
     "$runtime_root" "codex-code-mode-host" "$code_mode_host_dep_info" \
     "$code_mode_host_bin" "$code_mode_host_stamp" "$code_mode_host_build_command"
 }
 
 build_codex_cli_and_record() {
-  build_codex_cli
+  build_codex_cli || return $?
   record_cargo_component_fingerprint \
     "$runtime_root" "codex" "$codex_dep_info" "$codex_bin" "$codex_stamp" \
     "$codex_build_command"
 }
 
 build_codex_code_mode_host_and_record() {
-  build_codex_code_mode_host
+  build_codex_code_mode_host || return $?
   record_cargo_component_fingerprint \
     "$runtime_root" "codex-code-mode-host" "$code_mode_host_dep_info" \
     "$code_mode_host_bin" "$code_mode_host_stamp" "$code_mode_host_build_command"
@@ -749,7 +754,7 @@ prepare_copilot_environments() {
       return 1
     }
     environment_root="$copilot_prepared_root/$package_id"
-    prepare_copilot_environment "$package_root" "$environment_root"
+    prepare_copilot_environment "$package_root" "$environment_root" || return $?
     [[ -f "$environment_root/copilot-sdk/prepared-tools.v1.json" ]] || {
       error "Copilot prepared descriptor is missing for $package_id"
       return 1

@@ -64,4 +64,24 @@ done
 )
 assert_capture sentinel sentinel
 
+# run_step invokes builds in an if-condition, where Bash disables errexit.
+# Simulate a failed build with an old binary still available for stamping.
+sed -n '/^build_.*_and_record() {/,/^}/p; /^build_both_codex_runtime_components() {/,/^}/p' \
+  "$repo_root/scripts/run-local.sh" >"$fixture_root/builds.sh"
+source "$fixture_root/builds.sh"
+record_cargo_component_fingerprint() { echo stamp >>"$fixture_root/recorded"; }
+for component in platform_server codex_cli codex_code_mode_host codex_runtime; do
+  eval "build_${component}() { return 42; }"
+  wrapper="build_${component}_and_record"
+  if [[ "$component" == codex_runtime ]]; then
+    wrapper=build_both_codex_runtime_components
+  fi
+  status=0
+  (set +u; "$wrapper") || status=$?
+  [[ "$status" == 42 && ! -e "$fixture_root/recorded" ]] || {
+    echo "failed $component build was masked or stamped" >&2
+    exit 1
+  }
+done
+
 printf 'run-local progress tests passed\n'

@@ -73,11 +73,10 @@ SH
   prepare_copilot_environment() {
     local source="$1" output="$2" id
     id="$(basename "$source")"
-    if [[ "$id" == "$fail_package" ]]; then
-      return 1
-    fi
+    # A previous successful prepare can leave a descriptor on disk.
     mkdir -p "$output/copilot-sdk"
     printf '{}\n' >"$output/copilot-sdk/prepared-tools.v1.json"
+    [[ "$id" != "$fail_package" ]]
   }
   error() { return 1; }
 
