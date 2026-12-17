@@ -1335,27 +1335,6 @@ def _is_superseded_package_output(
     return current_id in active_ids and current_id != package_root.name
 
 
-def _iter_prepared_descriptors(root: Path) -> list[Path]:
-    descriptors: list[Path] = []
-    for package_root in sorted(root.iterdir(), key=lambda item: item.name):
-        mode = package_root.lstat().st_mode
-        if stat.S_ISLNK(mode):
-            raise ToolEnvironmentError("UnsafePath", str(package_root), "prepared package is a symlink")
-        if not stat.S_ISDIR(mode):
-            continue
-        descriptor_path = package_root / PREPARED_DESCRIPTOR
-        if descriptor_path.is_symlink():
-            raise ToolEnvironmentError("UnsafePath", str(descriptor_path), "prepared descriptor is a symlink")
-        if os.path.lexists(descriptor_path):
-            if not descriptor_path.is_file():
-                raise ToolEnvironmentError("UnsafePath", str(descriptor_path), "prepared descriptor is unsafe")
-            marker_path = package_root / OWNER_MARKER
-            if marker_path.is_symlink():
-                raise ToolEnvironmentError("UnsafePath", str(marker_path), "prepared owner marker is a symlink")
-            descriptors.append(descriptor_path)
-    return descriptors
-
-
 def _cleanup_legacy_package_entries(package_root: Path) -> tuple[int, int]:
     removed_entries = 0
     removed_bytes = 0
