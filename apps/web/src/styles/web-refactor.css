@@ -1,9 +1,7 @@
 /* README screenshot-aligned browser workspace. Scoped to the WebApp class names. */
 :root {
   --web-bg: #0d1018;
-  --web-bg-raised: #121722;
   --web-sidebar: #151923;
-  --web-sidebar-raised: #1b2230;
   --web-surface: #1a202c;
   --web-surface-hover: #232b39;
   --web-border: rgb(148 163 184 / 16%);
@@ -12,7 +10,6 @@
   --web-muted: #9299a8;
   --web-faint: #687183;
   --web-blue: #4f79b9;
-  --web-blue-soft: #355f99;
   --web-mint: #65e0bb;
   --web-orange: #e9a04a;
 }
@@ -319,12 +316,8 @@ body:has(.web-app-shell) {
 }
 
 .web-ws-row:hover .web-ws-new-thread-btn,
-.web-ws-row:hover .web-ws-new-agent-btn,
-.web-ws-row:hover .web-ws-new-supervisor-btn,
 .web-ws-row:hover .web-ws-remove-btn,
 .web-ws-row-active:hover .web-ws-new-thread-btn,
-.web-ws-row-active:hover .web-ws-new-agent-btn,
-.web-ws-row-active:hover .web-ws-new-supervisor-btn,
 .web-ws-row-active:hover .web-ws-remove-btn {
   color: #c8cfdb;
 }
@@ -3116,7 +3109,6 @@ body:has(.web-app-shell) {
 
 .web-tool-card,
 .web-diff-block,
-.web-command-card,
 .web-approval-card {
   border-color: var(--web-border);
   background: rgb(10 13 20 / 64%);
@@ -4696,9 +4688,7 @@ body:has(.web-app-shell) {
 .web-app-shell[data-theme="light"] {
   color-scheme: light;
   --web-bg: #f7f9fc;
-  --web-bg-raised: #ffffff;
   --web-sidebar: #f0f4f9;
-  --web-sidebar-raised: #e7edf5;
   --web-surface: #ffffff;
   --web-surface-hover: #e8eef6;
   --web-border: rgb(51 65 85 / 14%);
@@ -4707,14 +4697,12 @@ body:has(.web-app-shell) {
   --web-muted: #5f6b7c;
   --web-faint: #8792a2;
   --web-blue: #3f6fae;
-  --web-blue-soft: #dce9fa;
   --web-mint: #178a69;
   --web-orange: #b66a19;
   --text-primary: #172033;
   --text-secondary: #4b596c;
   --text-tertiary: #68758a;
   --text-muted: #8a95a5;
-  --bg-base: #f7f9fc;
   --bg-surface: #ffffff;
   --bg-elevated: #ffffff;
   --bg-hover: rgb(30 64 120 / 6%);
