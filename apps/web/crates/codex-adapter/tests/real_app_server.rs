@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
+use axum::{body::Bytes, http::header, Router};
 use open_web_codex_adapter::real::RealCodexAdapter;
 use open_web_codex_adapter::{AuthorizedWorkspace, CodexAdapter, TurnOptions};
 use open_web_codex_profile_host::{ProfileHost, ProfileHostConfig, ProfileHostEvent};
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio::time::{timeout, Duration};
@@ -48,24 +48,14 @@ async fn start_mock_responses_server() -> (String, tokio::task::JoinHandle<()>) 
         format!("event: {kind}\ndata: {event}\n\n")
     })
     .collect::<String>();
+    // Consume the entire request, even when headers and body arrive separately.
+    let app = Router::new().fallback(move |_: Bytes| async move {
+        ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    });
     let task = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                return;
-            };
-            let body = body.clone();
-            tokio::spawn(async move {
-                let mut request = vec![0_u8; 32 * 1024];
-                let _ = stream.read(&mut request).await;
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-                    body.len(),
-                    body,
-                );
-                let _ = stream.write_all(response.as_bytes()).await;
-                let _ = stream.shutdown().await;
-            });
-        }
+        axum::serve(listener, app)
+            .await
+            .expect("serve mock Responses");
     });
     (format!("http://{address}"), task)
 }
