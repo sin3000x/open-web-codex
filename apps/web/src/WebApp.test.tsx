@@ -33,7 +33,6 @@ const client = {
   listMcpServerStatus: vi.fn(),
   getAccountRateLimits: vi.fn(),
   getSupervisorOverview: vi.fn(),
-  runIdForThread: vi.fn(),
   listRunUserInputRequests: vi.fn(),
   listThreadUserInputRequests: vi.fn(),
   listRunMcpFormRequests: vi.fn(),
@@ -44,7 +43,6 @@ const client = {
   resumeThread: vi.fn(),
   listThreadTurns: vi.fn(),
   readThreadTokenUsage: vi.fn(),
-  readThread: vi.fn(),
   sendUserMessage: vi.fn(),
   interruptTurn: vi.fn(),
   respondToServerRequest: vi.fn(),
@@ -123,7 +121,6 @@ describe("WebApp workspace-first messaging", () => {
     client.listMcpServerStatus.mockResolvedValue({ data: [] });
     client.getAccountRateLimits.mockResolvedValue({});
     client.getSupervisorOverview.mockResolvedValue(null);
-    client.runIdForThread.mockRejectedValue(new Error("Thread context lookup is still hydrating"));
     client.listRunUserInputRequests.mockResolvedValue([]);
     client.listThreadUserInputRequests.mockResolvedValue([]);
     client.listRunMcpFormRequests.mockResolvedValue([]);
@@ -140,7 +137,6 @@ describe("WebApp workspace-first messaging", () => {
     client.resumeThread.mockResolvedValue({ thread: { id: "thread-new", turns: [] } });
     client.listThreadTurns.mockResolvedValue([]);
     client.readThreadTokenUsage.mockResolvedValue(null);
-    client.readThread.mockResolvedValue({ thread: { id: "thread-new", turns: [] } });
     client.sendUserMessage.mockResolvedValue({ turn: { id: "turn-1" } });
     client.interruptTurn.mockResolvedValue({ status: "interrupted" });
     client.respondToServerRequest.mockResolvedValue({});
@@ -1096,7 +1092,7 @@ describe("WebApp workspace-first messaging", () => {
 
     expect(await screen.findByText(/Allow the supply_chain MCP server/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
-    expect(client.runIdForThread).not.toHaveBeenCalled();
+    expect(client.listRunMcpFormRequests).toHaveBeenCalledWith("run-enterprise");
   });
 
   it("rolls back a Provider switch when its model catalog is empty", async () => {
@@ -1414,7 +1410,7 @@ describe("WebApp workspace-first messaging", () => {
     await screen.findByText("Hydrated history");
     await waitFor(() => expect(screen.queryByText("正在加载 Thread…")).toBeNull());
     expect(client.resumeThread).not.toHaveBeenCalled();
-    expect(client.readThread).not.toHaveBeenCalled();
+    expect(client.listThreadTurns).toHaveBeenCalledTimes(1);
     expect(client.writeModelProvider).not.toHaveBeenCalled();
     expect(
       (screen.getByPlaceholderText("Ask Codex to do something...") as HTMLTextAreaElement).disabled,

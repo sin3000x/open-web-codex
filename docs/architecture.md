@@ -318,9 +318,8 @@ neutral directory 作为 app-server process cwd，初启与 restart 共用该目
 生产构建只有一个浏览器入口：`index.html` 加载 `browser/browser-entry.ts`，入口完成平台会话
 后直接渲染 `WebApp`。仓库没有 desktop/Tauri Runtime，源码中也没有 `@tauri-apps/*` specifier
 或对应 browser shim；`src` 与 `browser` 下的 non-test 文件都在该入口的 import graph 内，
-`tsconfig` 只编译这一张图及其测试。`PlatformClient` 仍以一个完整 class 进入生产 bundle，
-未使用的 legacy methods 和 endpoint 字符串不会被 tree-shake，形成浏览器 API 第二表面；
-这一事实不能作为第二产品入口或兼容合同继续扩展。
+浏览器通过 `PlatformClient` 访问平台。该类整体进入生产包，新增方法应有明确的调用方和合同测试。
+服务端路由的使用范围须单独核实，不能从浏览器调用图推断。
 
 Platform Server 的 `browser_assets` 模块交付构建产物：`assets/` 只含 Vite 内容哈希文件，成功响应
 标记为一年 `immutable`，缺失文件返回 404 而不回退到 HTML；HTML 壳与 SPA 路由回退使用

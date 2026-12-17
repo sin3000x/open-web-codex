@@ -83,12 +83,6 @@ export type ExplicitResourceSelection = {
   resourceSchema: string;
 };
 
-export type ResourceReferenceSummary = ExplicitResourceSelection & {
-  displayName: string;
-  producerTool: string;
-  createdAt: string;
-};
-
 export type Run = {
   id: string;
   task_id: string;
@@ -209,22 +203,6 @@ export type RuntimeAgentExecutionStatus =
   | "timeout"
   | "interrupted";
 
-export type ProviderCallMetric = {
-  id: string;
-  runId: string | null;
-  providerId: string;
-  modelId: string;
-  inputTokens: number | null;
-  cachedInputTokens: number | null;
-  outputTokens: number | null;
-  toolSchemaTokens: number | null;
-  latencyMs: number | null;
-  firstTokenMs: number | null;
-  compactionCount: number;
-  terminalStatus: string;
-  createdAt: string;
-};
-
 export type UserInputOptionSummary = {
   label: string;
   description: string;
@@ -251,65 +229,6 @@ export type PendingUserInputSummary = {
   state: string;
   version: number;
   autoResolutionMs: number | null;
-  createdAt: string;
-};
-
-export type ApprovalRequestSource =
-  | { kind: "root" }
-  | { kind: "agent"; executionId: string | null; displayTitle: string };
-
-export type ApprovalDecision =
-  | "accept"
-  | "acceptForSession"
-  | "decline"
-  | "cancel";
-
-export type PendingApprovalState = "pending" | "dispatching" | "delivery_unknown";
-
-export type PendingApprovalCapability =
-  | "network"
-  | "filesystem_read"
-  | "filesystem_write";
-
-export type PendingApprovalFileChangeAction = "write";
-
-export type PendingApprovalUnavailableReason =
-  | "unsupported_request"
-  | "invalid_permissions";
-
-export type PendingApprovalSubject =
-  | {
-      kind: "command";
-      action: string;
-      path: string | null;
-    }
-  | {
-      kind: "file_change";
-      action: PendingApprovalFileChangeAction;
-      path: string | null;
-    }
-  | { kind: "permissions"; capabilities: PendingApprovalCapability[] }
-  | {
-      kind: "url";
-      server: string | null;
-      available: boolean;
-    }
-  | {
-      kind: "unavailable";
-      reason: PendingApprovalUnavailableReason;
-    };
-
-export type PendingApprovalSummary = {
-  id: string;
-  runId: string;
-  source: ApprovalRequestSource;
-  threadId: string;
-  turnId: string | null;
-  itemId: string | null;
-  subject: PendingApprovalSubject;
-  state: PendingApprovalState;
-  attemptedDecision: ApprovalDecision | null;
-  version: number;
   createdAt: string;
 };
 
@@ -531,42 +450,6 @@ export type WorkspaceFileUploadResponse = {
   paths: string[];
 };
 
-export type WorkspaceFileDiff = {
-  path: string;
-  diff: string;
-  isBinary: boolean;
-  truncated: boolean;
-};
-
-export type WorkspaceBranch = {
-  name: string;
-  lastCommit: number;
-};
-
-export type WorkspaceLogEntry = {
-  sha: string;
-  summary: string;
-  author: string;
-  timestamp: number;
-};
-
-export type WorkspaceLog = {
-  total: number;
-  entries: WorkspaceLogEntry[];
-  ahead: number;
-  behind: number;
-  aheadEntries: WorkspaceLogEntry[];
-  behindEntries: WorkspaceLogEntry[];
-  upstream: string | null;
-};
-
-export type WorkspaceCommitDiff = {
-  path: string;
-  status: string;
-  diff: string;
-  isBinary: boolean;
-};
-
 export type ProviderModel = {
   modelId: string;
   modelName?: string | null;
@@ -592,31 +475,6 @@ export type ProviderCatalog = {
   currentModelId?: string | null;
 };
 
-export type ModelSelection = {
-  providerId: string;
-  modelId: string;
-};
-
-export type ProfileTextFile = {
-  exists: boolean;
-  content: string;
-  truncated: boolean;
-};
-
-export type ProfileLoginStart = { loginId: string; authUrl: string };
-export type ProfileLoginCancel = { canceled: boolean; status: string };
-export type ProfileLoginStatus = {
-  completed: boolean;
-  success: boolean | null;
-  error: string | null;
-};
-
-export type BrowserWorkspacePreference = {
-  workspaceId: string;
-  settings: Record<string, unknown>;
-  runtimeCodexArgs: string | null;
-};
-
 export type MapsProvider = "mapbox" | "google";
 
 export type MapsConfiguration = {
@@ -625,72 +483,4 @@ export type MapsConfiguration = {
   mapboxAccessToken: string | null;
   canConfigure: boolean;
   updatedAt: string | null;
-};
-
-export type AgentSummary = {
-  name: string;
-  description: string | null;
-  developerInstructions: string | null;
-  configFile: string;
-  resolvedPath: string;
-  managedByApp: boolean;
-  fileExists: boolean;
-};
-
-export type AgentsSettings = {
-  configPath: string;
-  multiAgentEnabled: boolean;
-  maxThreads: number;
-  maxDepth: number;
-  agents: AgentSummary[];
-};
-
-export type PromptEntry = {
-  name: string;
-  path: string;
-  description: string | null;
-  argumentHint: string | null;
-  content: string;
-  scope: "workspace" | "global";
-};
-
-export type GitHubIssue = {
-  number: number;
-  title: string;
-  url: string;
-  updatedAt: string;
-};
-
-export type GitHubIssues = { total: number; issues: GitHubIssue[] };
-export type GitHubUser = { login: string };
-
-export type GitHubPullRequest = {
-  number: number;
-  title: string;
-  url: string;
-  updatedAt: string;
-  createdAt: string;
-  body: string;
-  headRefName: string;
-  baseRefName: string;
-  isDraft: boolean;
-  author: GitHubUser | null;
-};
-
-export type GitHubPullRequests = { total: number; pullRequests: GitHubPullRequest[] };
-export type GitHubPullRequestDiff = { path: string; status: string; diff: string };
-export type GitHubPullRequestComment = {
-  id: number;
-  body: string;
-  createdAt: string;
-  url: string;
-  author: GitHubUser | null;
-};
-
-export type CreateGitHubRepositoryResponse = {
-  status: "ok" | "partial";
-  repo: string;
-  remoteUrl: string | null;
-  pushError?: string | null;
-  defaultBranchError?: string | null;
 };

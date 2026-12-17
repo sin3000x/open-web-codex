@@ -1,6 +1,5 @@
 import type {
   Approval,
-  ProviderCallMetric,
   Me,
   Project,
   ProviderCatalog,
@@ -18,33 +17,16 @@ import type {
   WorkspaceStatus,
   WorkspaceFileContent,
   WorkspaceFileUploadResponse,
-  WorkspaceFileDiff,
-  WorkspaceBranch,
-  WorkspaceLog,
-  WorkspaceCommitDiff,
-  ProfileTextFile,
-  AgentsSettings,
-  PromptEntry,
-  GitHubIssues,
-  GitHubPullRequests,
-  GitHubPullRequestDiff,
-  GitHubPullRequestComment,
-  ProfileLoginStart,
-  ProfileLoginCancel,
-  ProfileLoginStatus,
   ProjectThreadContext,
   ThreadHistoryResponse,
   ThreadHistoryTurn,
   ThreadTokenUsageResponse,
-  BrowserWorkspacePreference,
-  CreateGitHubRepositoryResponse,
   MapsConfiguration,
   MapsProvider,
   RuntimeAgentProjection,
   ArtifactSummary,
   ArtifactContent,
   ExplicitResourceSelection,
-  ResourceReferenceSummary,
   CopilotProfileStatus,
 } from "./types";
 
@@ -145,10 +127,6 @@ export class PlatformClient {
 
   setToken(token: string) {
     this.token = token.trim();
-  }
-
-  setBaseUrl(baseUrl: string) {
-    this.baseUrl = baseUrl.trim().replace(/\/$/, "");
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -252,13 +230,6 @@ export class PlatformClient {
     return this.request<{ ok: boolean; schemaStatus: "current" | "not_current"; version: string }>("/api/health");
   }
 
-  bootstrap(name: string, username: string, email: string, password: string) {
-    return this.request<Session>("/api/bootstrap", {
-      method: "POST",
-      body: JSON.stringify({ name, username, email, password }),
-    });
-  }
-
   login(username: string, password: string) {
     return this.request<Session>("/api/sessions", {
       method: "POST",
@@ -274,37 +245,6 @@ export class PlatformClient {
 
   me() {
     return this.request<Me>("/api/me");
-  }
-
-  listBrowserWorkspacePreferences() {
-    return this.request<BrowserWorkspacePreference[]>("/api/browser-workspace-preferences");
-  }
-
-  updateBrowserWorkspaceSettings(workspaceId: string, settings: Record<string, unknown>) {
-    return this.request<BrowserWorkspacePreference>(
-      `/api/browser-workspace-preferences/${encodeURIComponent(workspaceId)}`,
-      { method: "PUT", body: JSON.stringify({ settings }) },
-    );
-  }
-
-  setWorkspaceRuntimeCodexArgs(workspaceId: string, codexArgs: string | null) {
-    return this.request<{ appliedCodexArgs: string | null; respawned: boolean }>(
-      `/api/browser-workspace-preferences/${encodeURIComponent(workspaceId)}/runtime-codex-args`,
-      { method: "PUT", body: JSON.stringify({ codexArgs }) },
-    );
-  }
-
-  worktreeSetupStatus(workspaceId: string) {
-    return this.request<{ shouldRun: boolean; script: string | null }>(
-      `/api/browser-workspace-preferences/${encodeURIComponent(workspaceId)}/worktree-setup`,
-    );
-  }
-
-  markWorktreeSetupRan(workspaceId: string) {
-    return this.request<{ status: string }>(
-      `/api/browser-workspace-preferences/${encodeURIComponent(workspaceId)}/worktree-setup`,
-      { method: "POST" },
-    );
   }
 
   getMapsConfiguration() {
@@ -329,32 +269,10 @@ export class PlatformClient {
     });
   }
 
-  listProjects() {
-    return this.request<Project[]>("/api/projects");
-  }
-
-  getProject(projectId: string) {
-    return this.request<Project>(`/api/projects/${encodeURIComponent(projectId)}`);
-  }
-
   listProjectThreadContexts(projectId: string) {
     return this.request<ProjectThreadContext[]>(
       `/api/projects/${encodeURIComponent(projectId)}/thread-contexts`,
     );
-  }
-
-  deleteProject(projectId: string) {
-    return this.request<{ deleted: boolean; id: string }>(
-      `/api/projects/${encodeURIComponent(projectId)}`,
-      { method: "DELETE" },
-    );
-  }
-
-  createProject(name: string, gitUrl: string, defaultBranch: string) {
-    return this.request<Project>("/api/projects", {
-      method: "POST",
-      body: JSON.stringify({ name, git_url: gitUrl, default_branch: defaultBranch }),
-    });
   }
 
   createManagedProject(name: string) {
@@ -399,10 +317,6 @@ export class PlatformClient {
       `/api/workspaces/${encodeURIComponent(workspaceId)}`,
       { method: "DELETE" },
     );
-  }
-
-  listTasks(projectId: string) {
-    return this.request<Task[]>(`/api/tasks?project_id=${encodeURIComponent(projectId)}`);
   }
 
   createTask(
@@ -455,10 +369,6 @@ export class PlatformClient {
 
   getTask(taskId: string) {
     return this.request<Task>(`/api/tasks/${encodeURIComponent(taskId)}`);
-  }
-
-  listRuns(taskId: string) {
-    return this.request<Run[]>(`/api/runs?task_id=${encodeURIComponent(taskId)}`);
   }
 
   getRun(runId: string) {
@@ -575,13 +485,6 @@ export class PlatformClient {
     );
   }
 
-  setRunThreadName(runId: string, name: string) {
-    return this.request<{ status: string; name: string }>(
-      `/api/runs/${encodeURIComponent(runId)}/thread/name`,
-      { method: "PUT", body: JSON.stringify({ name }) },
-    );
-  }
-
   startRun(
     taskId: string,
     options: {
@@ -617,12 +520,6 @@ export class PlatformClient {
     );
   }
 
-  listRunProviderMetrics(runId: string) {
-    return this.request<ProviderCallMetric[]>(
-      `/api/runs/${encodeURIComponent(runId)}/provider-metrics`,
-    );
-  }
-
   listRunUserInputRequests(runId: string) {
     return this.request<PendingUserInputSummary[]>(
       `/api/runs/${encodeURIComponent(runId)}/user-input-requests`,
@@ -639,24 +536,6 @@ export class PlatformClient {
     return this.request<ArtifactSummary[]>(
       `/api/tasks/${encodeURIComponent(taskId)}/artifacts`,
     );
-  }
-
-  listTaskResourceRefs(taskId: string) {
-    return this.request<ResourceReferenceSummary[]>(
-      `/api/tasks/${encodeURIComponent(taskId)}/resource-refs`,
-    );
-  }
-
-  getArtifact(artifactId: string) {
-    return this.request<ArtifactSummary>(
-      `/api/artifacts/${encodeURIComponent(artifactId)}`,
-    );
-  }
-
-  cancelRun(runId: string) {
-    return this.request<Run>(`/api/runs/${encodeURIComponent(runId)}/cancel`, {
-      method: "POST",
-    });
   }
 
   sendMessage(
@@ -712,26 +591,6 @@ export class PlatformClient {
       method: "POST",
       body: JSON.stringify({ turn_id: turnId, text, images }),
     });
-  }
-
-  compactRunThread(runId: string) {
-    return this.request<{ status: string }>(`/api/runs/${encodeURIComponent(runId)}/compact`, {
-      method: "POST",
-    });
-  }
-
-  startRunReview(
-    runId: string,
-    target: Record<string, unknown>,
-    delivery?: "inline" | "detached" | null,
-  ) {
-    return this.request<Record<string, unknown>>(
-      `/api/runs/${encodeURIComponent(runId)}/review`,
-      {
-        method: "POST",
-        body: JSON.stringify({ target, delivery: delivery ?? "inline" }),
-      },
-    );
   }
 
   listEvents(taskId: string, afterSequence?: number, limit = 200) {
@@ -802,20 +661,6 @@ export class PlatformClient {
   workspaceStatus(workspaceId: string) {
     return this.request<WorkspaceStatus>(
       `/api/workspaces/${encodeURIComponent(workspaceId)}/status`,
-    );
-  }
-
-  listWorkspaceGitRoots(workspaceId: string, depth: number) {
-    const query = new URLSearchParams({ depth: String(depth) });
-    return this.request<string[]>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/git-roots?${query.toString()}`,
-    );
-  }
-
-  setWorkspaceGitRoot(workspaceId: string, gitRoot: string | null) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/git-roots`,
-      { method: "PUT", body: JSON.stringify({ gitRoot }) },
     );
   }
 
@@ -894,252 +739,8 @@ export class PlatformClient {
     );
   }
 
-  writeWorkspaceAgents(workspaceId: string, content: string) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/agents`,
-      { method: "PUT", body: JSON.stringify({ content }) },
-    );
-  }
-
-  workspaceDiffs(workspaceId: string) {
-    return this.request<WorkspaceFileDiff[]>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/diffs`,
-    );
-  }
-
-  stageWorkspacePaths(workspaceId: string, paths: string[]) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/stage`,
-      { method: "POST", body: JSON.stringify({ paths }) },
-    );
-  }
-
-  stageAllWorkspacePaths(workspaceId: string) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/stage-all`,
-      { method: "POST" },
-    );
-  }
-
-  unstageWorkspacePaths(workspaceId: string, paths: string[]) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/unstage`,
-      { method: "POST", body: JSON.stringify({ paths }) },
-    );
-  }
-
-  revertWorkspacePaths(workspaceId: string, paths: string[]) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/revert`,
-      { method: "POST", body: JSON.stringify({ paths }) },
-    );
-  }
-
-  revertAllWorkspacePaths(workspaceId: string) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/revert-all`,
-      { method: "POST" },
-    );
-  }
-
-  listWorkspaceBranches(workspaceId: string) {
-    return this.request<WorkspaceBranch[]>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/branches`,
-    );
-  }
-
-  checkoutWorkspaceBranch(workspaceId: string, name: string) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/branches/checkout`,
-      { method: "POST", body: JSON.stringify({ name }) },
-    );
-  }
-
-  createWorkspaceBranch(workspaceId: string, name: string) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/branches`,
-      { method: "POST", body: JSON.stringify({ name }) },
-    );
-  }
-
-  renameWorkspaceBranch(workspaceId: string, name: string) {
-    return this.request<{ status: string; name: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/branch/rename`,
-      { method: "POST", body: JSON.stringify({ name }) },
-    );
-  }
-
-  applyWorkspaceChanges(workspaceId: string) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/apply`,
-      { method: "POST" },
-    );
-  }
-
-  renameWorkspaceUpstream(workspaceId: string, oldBranch: string, newBranch: string) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/upstream/rename`,
-      {
-        method: "POST",
-        body: JSON.stringify({ old_branch: oldBranch, new_branch: newBranch }),
-      },
-    );
-  }
-
-  openTerminal(workspaceId: string, terminalId: string, cols: number, rows: number) {
-    return this.request<{ id: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/terminals`,
-      {
-        method: "POST",
-        body: JSON.stringify({ terminal_id: terminalId, cols, rows }),
-      },
-    );
-  }
-
-  writeTerminal(workspaceId: string, terminalId: string, data: string) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/terminals/${encodeURIComponent(terminalId)}/write`,
-      { method: "POST", body: JSON.stringify({ data }) },
-    );
-  }
-
-  resizeTerminal(workspaceId: string, terminalId: string, cols: number, rows: number) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/terminals/${encodeURIComponent(terminalId)}/resize`,
-      { method: "POST", body: JSON.stringify({ cols, rows }) },
-    );
-  }
-
-  closeTerminal(workspaceId: string, terminalId: string) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/terminals/${encodeURIComponent(terminalId)}`,
-      { method: "DELETE" },
-    );
-  }
-
-  workspaceLog(workspaceId: string, limit = 40) {
-    const query = new URLSearchParams({ limit: String(limit) });
-    return this.request<WorkspaceLog>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/log?${query.toString()}`,
-    );
-  }
-
-  workspaceCommitDiffs(workspaceId: string, sha: string) {
-    return this.request<WorkspaceCommitDiff[]>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/commits/${encodeURIComponent(sha)}/diff`,
-    );
-  }
-
-  githubIssues(workspaceId: string) {
-    return this.request<GitHubIssues>(`/api/workspaces/${encodeURIComponent(workspaceId)}/github/issues`);
-  }
-
-  createGithubRepository(
-    workspaceId: string,
-    repo: string,
-    visibility: "private" | "public",
-    branch?: string | null,
-  ) {
-    return this.request<CreateGitHubRepositoryResponse>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/github/repository`,
-      {
-        method: "POST",
-        body: JSON.stringify({ repo, visibility, branch: branch ?? null }),
-      },
-    );
-  }
-
-  githubPullRequests(workspaceId: string) {
-    return this.request<GitHubPullRequests>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/github/pull-requests`,
-    );
-  }
-
-  githubPullRequestDiff(workspaceId: string, number: number) {
-    return this.request<GitHubPullRequestDiff[]>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/github/pull-requests/${number}/diff`,
-    );
-  }
-
-  githubPullRequestComments(workspaceId: string, number: number) {
-    return this.request<GitHubPullRequestComment[]>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/github/pull-requests/${number}/comments`,
-    );
-  }
-
-  checkoutGithubPullRequest(workspaceId: string, number: number) {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/github/pull-requests/${number}/checkout`,
-      { method: "POST" },
-    );
-  }
-
-  workspaceRemote(workspaceId: string) {
-    return this.request<string | null>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/remote`,
-    );
-  }
-
-  workspaceRemoteOperation(workspaceId: string, operation: "fetch" | "pull" | "push" | "sync") {
-    return this.request<{ status: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/${operation}`,
-      { method: "POST" },
-    );
-  }
-
-  profileAccount() {
-    return this.request<{ data: Record<string, unknown> }>("/api/profile/account")
-      .then((response) => response.data);
-  }
-
-  startProfileLogin() {
-    return this.request<ProfileLoginStart>("/api/profile/login", { method: "POST" });
-  }
-
-  cancelProfileLogin() {
-    return this.request<ProfileLoginCancel>("/api/profile/login", { method: "DELETE" });
-  }
-
-  profileLoginStatus(loginId: string) {
-    return this.request<ProfileLoginStatus>(
-      `/api/profile/login/${encodeURIComponent(loginId)}`,
-    );
-  }
-
   profileRateLimits() {
     return this.request<{ data: Record<string, unknown> }>("/api/profile/rate-limits")
-      .then((response) => response.data);
-  }
-
-  profileUsage(days: number, workspaceId?: string | null) {
-    const query = new URLSearchParams({ days: String(days) });
-    if (workspaceId) query.set("workspaceId", workspaceId);
-    return this.request<{
-      updatedAt: number;
-      days: Array<{ day: string; inputTokens: number; cachedInputTokens: number; outputTokens: number; totalTokens: number; agentTimeMs: number; agentRuns: number }>;
-      totals: { last7DaysTokens: number; last30DaysTokens: number; averageDailyTokens: number; cacheHitRatePercent: number; peakDay: string | null; peakDayTokens: number };
-      topModels: Array<{ model: string; tokens: number; sharePercent: number }>;
-    }>(`/api/profile/usage?${query.toString()}`);
-  }
-
-  profileCollaborationModes() {
-    return this.request<{ data: Record<string, unknown> }>("/api/profile/collaboration-modes")
-      .then((response) => response.data);
-  }
-
-  profileSkills(runId: string, forceReload = false) {
-    const query = new URLSearchParams({ runId, forceReload: String(forceReload) });
-    return this.request<{ data: Record<string, unknown> }>(
-      `/api/profile/skills?${query.toString()}`,
-    ).then((response) => response.data);
-  }
-
-  profileApps(runId: string, cursor?: string | null, limit?: number | null) {
-    return this.profileList("apps", runId, cursor, limit);
-  }
-
-  profileRuntimeStatus() {
-    return this.request<{ data: Record<string, unknown> }>("/api/profile/runtime-status")
       .then((response) => response.data);
   }
 
@@ -1147,125 +748,8 @@ export class PlatformClient {
     return this.profileList("mcp-servers", runId, cursor, limit);
   }
 
-  profileExperimentalFeatures(runId: string, cursor?: string | null, limit?: number | null) {
-    return this.profileList("experimental-features", runId, cursor, limit);
-  }
-
-  setExperimentalFeature(name: string, enabled: boolean) {
-    return this.request<{ status: string }>(
-      `/api/profile/features/${encodeURIComponent(name)}`,
-      { method: "PUT", body: JSON.stringify({ enabled }) },
-    );
-  }
-
-  readProfileFile(kind: "agents" | "config") {
-    return this.request<ProfileTextFile>(`/api/profile/files/${kind}`);
-  }
-
-  writeProfileFile(kind: "agents" | "config", content: string) {
-    return this.request<{ status: string }>(`/api/profile/files/${kind}`, {
-      method: "PUT",
-      body: JSON.stringify({ content }),
-    });
-  }
-
-  getAgents() {
-    return this.request<AgentsSettings>("/api/profile/agents");
-  }
-
   getConfigModel() {
     return this.request<{ model: string | null }>("/api/profile/config/model");
-  }
-
-  setAgentsCore(input: {
-    multiAgentEnabled: boolean;
-    maxThreads: number;
-    maxDepth: number;
-  }) {
-    return this.request<AgentsSettings>("/api/profile/agents/settings", {
-      method: "PUT",
-      body: JSON.stringify(input),
-    });
-  }
-
-  createAgent(input: Record<string, unknown>) {
-    return this.request<AgentsSettings>("/api/profile/agents", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
-  }
-
-  updateAgent(originalName: string, input: Record<string, unknown>) {
-    return this.request<AgentsSettings>(`/api/profile/agents/${encodeURIComponent(originalName)}`, {
-      method: "PATCH",
-      body: JSON.stringify(input),
-    });
-  }
-
-  deleteAgent(name: string, deleteManagedFile: boolean) {
-    const query = new URLSearchParams({ deleteManagedFile: String(deleteManagedFile) });
-    return this.request<AgentsSettings>(
-      `/api/profile/agents/${encodeURIComponent(name)}?${query.toString()}`,
-      { method: "DELETE" },
-    );
-  }
-
-  readAgentConfig(name: string) {
-    return this.request<string>(`/api/profile/agents/${encodeURIComponent(name)}/config`);
-  }
-
-  writeAgentConfig(name: string, content: string) {
-    return this.request<{ status: string }>(
-      `/api/profile/agents/${encodeURIComponent(name)}/config`,
-      { method: "PUT", body: JSON.stringify({ content }) },
-    );
-  }
-
-  listPrompts(runId: string) {
-    const query = new URLSearchParams({ runId });
-    return this.request<PromptEntry[]>(`/api/profile/prompts?${query.toString()}`);
-  }
-
-  createPrompt(input: Record<string, unknown>) {
-    return this.request<PromptEntry>("/api/profile/prompts", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
-  }
-
-  updatePrompt(input: Record<string, unknown>) {
-    return this.request<PromptEntry>("/api/profile/prompts", {
-      method: "PUT",
-      body: JSON.stringify(input),
-    });
-  }
-
-  deletePrompt(input: Record<string, unknown>) {
-    return this.request<{ status: string }>("/api/profile/prompts", {
-      method: "DELETE",
-      body: JSON.stringify(input),
-    });
-  }
-
-  movePrompt(input: Record<string, unknown>) {
-    return this.request<PromptEntry>("/api/profile/prompts/move", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
-  }
-
-  generateText(runId: string, kind: "runMetadata" | "agentDescription" | "commitMessage", input: string, model?: string | null) {
-    return this.request<{ text: string }>(`/api/runs/${encodeURIComponent(runId)}/generate`, {
-      method: "POST",
-      body: JSON.stringify({ kind, input, model: model ?? null }),
-    });
-  }
-
-  rememberApprovalRule(runId: string, command: string[]) {
-    return this.request<{ ok: boolean }>("/api/profile/approval-rules", {
-      method: "POST",
-      body: JSON.stringify({ runId, command }),
-    });
   }
 
   private profileList(
@@ -1280,16 +764,6 @@ export class PlatformClient {
     return this.request<{ data: Record<string, unknown> }>(
       `/api/profile/${resource}?${query.toString()}`,
     ).then((response) => response.data);
-  }
-
-  commitWorkspace(workspaceId: string, selectedPaths: string[], message: string) {
-    return this.request<{ workspace_id: string; commit: string }>(
-      `/api/workspaces/${encodeURIComponent(workspaceId)}/commit`,
-      {
-        method: "POST",
-        body: JSON.stringify({ selected_paths: selectedPaths, message }),
-      },
-    );
   }
 
   listProviders() {

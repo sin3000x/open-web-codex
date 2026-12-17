@@ -303,14 +303,6 @@ export class CodexMonitorWebClient {
     });
   }
 
-  setToken(token: string) {
-    this.platform.setToken(token);
-  }
-
-  setBaseUrl(baseUrl: string) {
-    this.platform.setBaseUrl(baseUrl);
-  }
-
   async health(): Promise<GatewayHealth> {
     const health = await this.platform.health();
     return { ok: health.ok, name: "open-web-codex-server", version: health.version };
@@ -318,16 +310,6 @@ export class CodexMonitorWebClient {
 
   async listWorkspaces() {
     return (await this.platform.listWorkspaces()).map(platformWorkspace);
-  }
-
-  async addWorkspace(path: string) {
-    const name = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "Workspace";
-    const project = await this.platform.createProject(name, path, "main");
-    return platformWorkspace(await this.platform.createWorkspace({
-      projectId: project.id,
-      kind: "main",
-      name,
-    }));
   }
 
   async createWorkspace(name: string, _parentDir?: string) {
@@ -374,14 +356,6 @@ export class CodexMonitorWebClient {
       if (found) return found.context;
     }
     throw new Error("Thread is not available in an authorized project");
-  }
-
-  async taskIdForThread(threadId: string): Promise<string> {
-    return (await this.findThreadContext(threadId)).taskId;
-  }
-
-  async runIdForThread(threadId: string): Promise<string> {
-    return (await this.findThreadContext(threadId)).runId;
   }
 
   private async findRunEventContext(runId: string): Promise<ThreadContext> {
@@ -863,10 +837,6 @@ export class CodexMonitorWebClient {
     return { thread: await this.threadRecord(threadId) };
   }
 
-  async readThread(_workspaceId: string, threadId: string) {
-    return { thread: await this.threadRecord(threadId) };
-  }
-
   async listThreadTurns(_workspaceId: string, threadId: string) {
     const context = await this.findThreadContext(threadId);
     this.selectedRunByWorkspace.set(context.workspaceId, context.runId);
@@ -1072,19 +1042,6 @@ export class CodexMonitorWebClient {
         }
       }
     }
-  }
-
-  async resolveApproval(workspaceId: string, threadId: string, decision: string) {
-    const approval = (await this.platform.listApprovals())
-      .find((entry) => entry.threadId === threadId
-        && (entry.state === "pending" || entry.state === "delivery_unknown"));
-    if (!approval) throw new Error("Approval is no longer pending");
-    await this.platform.decideApproval(
-      approval.id,
-      decision === "accept" ? "accept" : "decline",
-      approval.version,
-    );
-    return { workspaceId };
   }
 
   async respondToServerRequest(
