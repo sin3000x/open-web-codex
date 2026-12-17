@@ -377,6 +377,32 @@ async fn task_creation_binds_only_an_authorized_project_workspace() {
             &format!("/api/workspaces/{workspace_id}/python-capabilities/validate"),
         ),
         ("POST", &format!("/api/runs/{}/generate", Uuid::now_v7())),
+        ("GET", "/api/browser-workspace-preferences"),
+        (
+            "PUT",
+            &format!("/api/browser-workspace-preferences/{workspace_id}"),
+        ),
+        (
+            "PUT",
+            &format!("/api/browser-workspace-preferences/{workspace_id}/runtime-codex-args"),
+        ),
+        (
+            "GET",
+            &format!("/api/browser-workspace-preferences/{workspace_id}/worktree-setup"),
+        ),
+        ("POST", &format!("/api/workspaces/{workspace_id}/terminals")),
+        (
+            "POST",
+            &format!("/api/workspaces/{workspace_id}/terminals/id/write"),
+        ),
+        (
+            "POST",
+            &format!("/api/workspaces/{workspace_id}/terminals/id/resize"),
+        ),
+        (
+            "DELETE",
+            &format!("/api/workspaces/{workspace_id}/terminals/id"),
+        ),
         ("GET", "/api/profile/usage"),
         ("GET", "/api/profile/prompts"),
         ("POST", "/api/profile/prompts/move"),

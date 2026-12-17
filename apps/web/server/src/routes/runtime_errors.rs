@@ -17,7 +17,6 @@ const MAX_LOGGED_CAUSE_CHARS: usize = 1024;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RuntimeErrorScope {
     Run(Uuid),
-    Workspace(Uuid),
     Profile,
 }
 
@@ -25,14 +24,7 @@ impl RuntimeErrorScope {
     fn run_id(self) -> Option<Uuid> {
         match self {
             Self::Run(id) => Some(id),
-            Self::Workspace(_) | Self::Profile => None,
-        }
-    }
-
-    fn workspace_id(self) -> Option<Uuid> {
-        match self {
-            Self::Workspace(id) => Some(id),
-            Self::Run(_) | Self::Profile => None,
+            Self::Profile => None,
         }
     }
 }
@@ -52,7 +44,6 @@ pub(crate) fn runtime_api_error(
     tracing::error!(
         operation,
         run_id = ?scope.run_id(),
-        workspace_id = ?scope.workspace_id(),
         failure_class = class.as_str(),
         rpc_code = ?error.rpc_code(),
         cause = %cause,

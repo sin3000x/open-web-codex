@@ -1,7 +1,6 @@
 pub mod approvals;
 pub mod artifacts;
 pub mod bootstrap;
-pub mod browser_workspaces;
 pub mod configuration;
 pub mod copilots;
 pub mod events;
@@ -19,7 +18,6 @@ pub mod runtime_agents;
 pub(crate) mod runtime_errors;
 pub mod sessions;
 pub mod tasks;
-pub mod terminals;
 pub mod threads;
 pub mod workspaces;
 
@@ -71,23 +69,6 @@ pub fn router(
             axum::routing::put(sessions::select_organization),
         )
         .route("/me", axum::routing::get(me::me))
-        .route(
-            "/browser-workspace-preferences",
-            axum::routing::get(browser_workspaces::list),
-        )
-        .route(
-            "/browser-workspace-preferences/{id}",
-            axum::routing::put(browser_workspaces::update_settings),
-        )
-        .route(
-            "/browser-workspace-preferences/{id}/runtime-codex-args",
-            axum::routing::put(browser_workspaces::set_runtime_codex_args),
-        )
-        .route(
-            "/browser-workspace-preferences/{id}/worktree-setup",
-            axum::routing::get(browser_workspaces::worktree_setup_status)
-                .post(browser_workspaces::mark_worktree_setup_ran),
-        )
         .route(
             "/configuration/maps",
             axum::routing::get(configuration::get_maps).put(configuration::update_maps),
@@ -341,22 +322,6 @@ pub fn router(
         .route(
             "/workspaces/{id}/apply",
             axum::routing::post(workspaces::apply_workspace),
-        )
-        .route(
-            "/workspaces/{id}/terminals",
-            axum::routing::post(terminals::open),
-        )
-        .route(
-            "/workspaces/{id}/terminals/{terminal_id}/write",
-            axum::routing::post(terminals::write),
-        )
-        .route(
-            "/workspaces/{id}/terminals/{terminal_id}/resize",
-            axum::routing::post(terminals::resize),
-        )
-        .route(
-            "/workspaces/{id}/terminals/{terminal_id}",
-            axum::routing::delete(terminals::close),
         )
         .route("/workspaces/{id}/log", axum::routing::get(workspaces::log))
         .route(
