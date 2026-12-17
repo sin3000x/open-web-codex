@@ -3,38 +3,42 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Sidebar from "./index";
 
+function sidebarProps() {
+  return {
+    gatewayState: "online" as const,
+    gatewayVersion: "1.0.0",
+    workspaces: [],
+    activeWorkspaceId: null,
+    onSelectWorkspace: vi.fn(),
+    onCreateWorkspace: vi.fn(),
+    onLoadWorkspaces: vi.fn(),
+    onConnectWorkspace: vi.fn(),
+    threadsByWorkspace: {},
+    activeThreadId: null,
+    onSelectThread: vi.fn(),
+    copilots: [],
+    onNewThread: vi.fn(),
+    onArchiveThread: vi.fn(),
+    onRemoveWorkspace: vi.fn(),
+    baseUrl: "http://127.0.0.1:4733",
+    token: "",
+    onBaseUrlChange: vi.fn(),
+    onTokenChange: vi.fn(),
+    onCheckGateway: vi.fn(),
+    mcpServers: {},
+    rateLimits: null,
+    currentProviderId: null,
+    busy: false,
+    theme: "dark" as const,
+    onToggleTheme: vi.fn(),
+  };
+}
+
 describe("Sidebar settings", () => {
   afterEach(cleanup);
   it("opens settings in a dialog and closes it with Escape", () => {
     render(
-      <Sidebar
-        gatewayState="online"
-        gatewayVersion="1.0.0"
-        workspaces={[]}
-        activeWorkspaceId={null}
-        onSelectWorkspace={vi.fn()}
-        onCreateWorkspace={vi.fn()}
-        onLoadWorkspaces={vi.fn()}
-        onConnectWorkspace={vi.fn()}
-        threadsByWorkspace={{}}
-        activeThreadId={null}
-        onSelectThread={vi.fn()}
-        copilots={[]}
-        onNewThread={vi.fn()}
-        onArchiveThread={vi.fn()}
-        onRemoveWorkspace={vi.fn()}
-        baseUrl="http://127.0.0.1:4733"
-        token=""
-        onBaseUrlChange={vi.fn()}
-        onTokenChange={vi.fn()}
-        onCheckGateway={vi.fn()}
-        mcpServers={{}}
-        rateLimits={null}
-        currentProviderId={null}
-        busy={false}
-        theme="dark"
-        onToggleTheme={vi.fn()}
-      />,
+      <Sidebar {...sidebarProps()} />,
     );
 
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
@@ -55,32 +59,7 @@ describe("Sidebar settings", () => {
     const onDeactivateCopilot = vi.fn(async () => undefined);
     render(
       <Sidebar
-        gatewayState="online"
-        gatewayVersion="1.0.0"
-        workspaces={[]}
-        activeWorkspaceId={null}
-        onSelectWorkspace={vi.fn()}
-        onCreateWorkspace={vi.fn()}
-        onLoadWorkspaces={vi.fn()}
-        onConnectWorkspace={vi.fn()}
-        threadsByWorkspace={{}}
-        activeThreadId={null}
-        onSelectThread={vi.fn()}
-        copilots={[]}
-        onNewThread={vi.fn()}
-        onArchiveThread={vi.fn()}
-        onRemoveWorkspace={vi.fn()}
-        baseUrl="http://127.0.0.1:4733"
-        token=""
-        onBaseUrlChange={vi.fn()}
-        onTokenChange={vi.fn()}
-        onCheckGateway={vi.fn()}
-        mcpServers={{}}
-        rateLimits={null}
-        currentProviderId={null}
-        busy={false}
-        theme="dark"
-        onToggleTheme={vi.fn()}
+        {...sidebarProps()}
         copilotStatus={{
           packages: [],
           installations: [{
@@ -111,31 +90,7 @@ describe("Sidebar settings", () => {
     const onToggleTheme = vi.fn();
     const { rerender } = render(
       <Sidebar
-        gatewayState="online"
-        gatewayVersion="1.0.0"
-        workspaces={[]}
-        activeWorkspaceId={null}
-        onSelectWorkspace={vi.fn()}
-        onCreateWorkspace={vi.fn()}
-        onLoadWorkspaces={vi.fn()}
-        onConnectWorkspace={vi.fn()}
-        threadsByWorkspace={{}}
-        activeThreadId={null}
-        onSelectThread={vi.fn()}
-        copilots={[]}
-        onNewThread={vi.fn()}
-        onArchiveThread={vi.fn()}
-        onRemoveWorkspace={vi.fn()}
-        baseUrl="http://127.0.0.1:4733"
-        token=""
-        onBaseUrlChange={vi.fn()}
-        onTokenChange={vi.fn()}
-        onCheckGateway={vi.fn()}
-        mcpServers={{}}
-        rateLimits={null}
-        currentProviderId={null}
-        busy={false}
-        theme="dark"
+        {...sidebarProps()}
         onToggleTheme={onToggleTheme}
       />,
     );
@@ -145,30 +100,7 @@ describe("Sidebar settings", () => {
 
     rerender(
       <Sidebar
-        gatewayState="online"
-        gatewayVersion="1.0.0"
-        workspaces={[]}
-        activeWorkspaceId={null}
-        onSelectWorkspace={vi.fn()}
-        onCreateWorkspace={vi.fn()}
-        onLoadWorkspaces={vi.fn()}
-        onConnectWorkspace={vi.fn()}
-        threadsByWorkspace={{}}
-        activeThreadId={null}
-        onSelectThread={vi.fn()}
-        copilots={[]}
-        onNewThread={vi.fn()}
-        onArchiveThread={vi.fn()}
-        onRemoveWorkspace={vi.fn()}
-        baseUrl="http://127.0.0.1:4733"
-        token=""
-        onBaseUrlChange={vi.fn()}
-        onTokenChange={vi.fn()}
-        onCheckGateway={vi.fn()}
-        mcpServers={{}}
-        rateLimits={null}
-        currentProviderId={null}
-        busy={false}
+        {...sidebarProps()}
         theme="light"
         onToggleTheme={onToggleTheme}
       />,
@@ -179,36 +111,13 @@ describe("Sidebar settings", () => {
   it("renders Codex quota windows above the settings control", () => {
     const view = render(
       <Sidebar
-        gatewayState="online"
-        gatewayVersion="1.0.0"
-        workspaces={[]}
-        activeWorkspaceId={null}
-        onSelectWorkspace={vi.fn()}
-        onCreateWorkspace={vi.fn()}
-        onLoadWorkspaces={vi.fn()}
-        onConnectWorkspace={vi.fn()}
-        threadsByWorkspace={{}}
-        activeThreadId={null}
-        onSelectThread={vi.fn()}
-        copilots={[]}
-        onNewThread={vi.fn()}
-        onArchiveThread={vi.fn()}
-        onRemoveWorkspace={vi.fn()}
-        baseUrl="http://127.0.0.1:4733"
-        token=""
-        onBaseUrlChange={vi.fn()}
-        onTokenChange={vi.fn()}
-        onCheckGateway={vi.fn()}
-        mcpServers={{}}
+        {...sidebarProps()}
         rateLimits={{
           primary: { usedPercent: 12, resetsAt: Date.now() + 3_600_000 },
           secondary: { usedPercent: 67, resetsAt: Date.now() + 86_400_000 },
           credits: { hasCredits: true, unlimited: false, balance: "40" },
         }}
         currentProviderId={"openai"}
-        busy={false}
-        theme="dark"
-        onToggleTheme={vi.fn()}
       />,
     );
 
@@ -222,35 +131,12 @@ describe("Sidebar settings", () => {
   it("hides quota windows when provider is not OpenAI", () => {
     render(
       <Sidebar
-        gatewayState="online"
-        gatewayVersion="1.0.0"
-        workspaces={[]}
-        activeWorkspaceId={null}
-        onSelectWorkspace={vi.fn()}
-        onCreateWorkspace={vi.fn()}
-        onLoadWorkspaces={vi.fn()}
-        onConnectWorkspace={vi.fn()}
-        threadsByWorkspace={{}}
-        activeThreadId={null}
-        onSelectThread={vi.fn()}
-        copilots={[]}
-        onNewThread={vi.fn()}
-        onArchiveThread={vi.fn()}
-        onRemoveWorkspace={vi.fn()}
-        baseUrl="http://127.0.0.1:4733"
-        token=""
-        onBaseUrlChange={vi.fn()}
-        onTokenChange={vi.fn()}
-        onCheckGateway={vi.fn()}
-        mcpServers={{}}
+        {...sidebarProps()}
         rateLimits={{
           primary: { usedPercent: 12, resetsAt: Date.now() + 3_600_000 },
           secondary: { usedPercent: 67, resetsAt: Date.now() + 86_400_000 },
         }}
         currentProviderId={"deepseek"}
-        busy={false}
-        theme="dark"
-        onToggleTheme={vi.fn()}
       />,
     );
 

@@ -17,21 +17,29 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function fileManagerProps() {
+  return {
+    workspaceId: "workspace-1",
+    selectedPath: null,
+    onSelectedPathChange: vi.fn(),
+    onClose: vi.fn(),
+    panelWidth: 360,
+    onPanelWidthChange: vi.fn(),
+    readFile: vi.fn().mockResolvedValue({ content: "", truncated: false }),
+    loadGitStatus: vi.fn().mockResolvedValue({ files: [] }),
+  };
+}
+
 describe("FileManager", () => {
   it("does not load supplementary file data while its tab is inactive", () => {
     const listFiles = vi.fn().mockResolvedValue(["README.md"]);
     const readFile = vi.fn().mockResolvedValue({ content: "# Project", truncated: false });
     render(
       <FileManager
-        workspaceId="workspace-1"
+        {...fileManagerProps()}
         selectedPath="README.md"
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
         listFiles={listFiles}
         readFile={readFile}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
         embedded
         enabled={false}
       />,
@@ -45,12 +53,7 @@ describe("FileManager", () => {
     const readFile = vi.fn().mockResolvedValue({ content: "export const value = 1;", truncated: false });
     render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={vi.fn().mockResolvedValue(["README.md", "src/config.ts"])}
         readFile={readFile}
         loadGitStatus={vi.fn().mockResolvedValue({ files: [{ path: "README.md", status: "??", additions: 1, deletions: 0 }] })}
@@ -78,17 +81,12 @@ describe("FileManager", () => {
     });
     render(
       <FileManager
-        workspaceId="workspace-1"
+        {...fileManagerProps()}
         selectedPath="README.md"
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
         listFiles={listFiles}
         readFile={vi.fn().mockResolvedValue({ content: "initial\n", truncated: false })}
         downloadFile={downloadFile}
         deleteFile={deleteFile}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
       />,
     );
 
@@ -109,16 +107,9 @@ describe("FileManager", () => {
     const deleteFile = vi.fn().mockResolvedValue({ status: "deleted", path: "README.md" });
     render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={vi.fn().mockResolvedValue(["README.md"])}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
         deleteFile={deleteFile}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
       />,
     );
 
@@ -135,16 +126,9 @@ describe("FileManager", () => {
     const deleteFile = vi.fn().mockRejectedValue(new Error("Workspace file could not be deleted"));
     render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={vi.fn().mockResolvedValue(["README.md"])}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
         deleteFile={deleteFile}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
       />,
     );
 
@@ -167,16 +151,9 @@ describe("FileManager", () => {
     });
     render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={listFiles}
         uploadFiles={uploadFiles}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
         embedded
       />,
     );
@@ -204,16 +181,9 @@ describe("FileManager", () => {
       .mockRejectedValueOnce(new Error("network unavailable"));
     render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={listFiles}
         uploadFiles={uploadFiles}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
         embedded
       />,
     );
@@ -246,16 +216,9 @@ describe("FileManager", () => {
     vi.spyOn(window, "prompt").mockReturnValue("");
     render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={listFiles}
         uploadFiles={uploadFiles}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
         embedded
       />,
     );
@@ -287,16 +250,9 @@ describe("FileManager", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={vi.fn().mockResolvedValue(["planning.csv"])}
         uploadFiles={uploadFiles}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
         embedded
       />,
     );
@@ -327,16 +283,9 @@ describe("FileManager", () => {
     vi.spyOn(window, "prompt").mockReturnValue("inputs/renamed.csv");
     const { rerender } = render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={vi.fn().mockResolvedValue([])}
         uploadFiles={uploadFiles}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
         embedded
       />,
     );
@@ -356,16 +305,9 @@ describe("FileManager", () => {
     vi.mocked(window.prompt).mockReturnValue("");
     rerender(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={vi.fn().mockResolvedValue([])}
         uploadFiles={cancelledUpload}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
         embedded
       />,
     );
@@ -379,15 +321,10 @@ describe("FileManager", () => {
     const readFile = vi.fn().mockResolvedValue({ content: "# Project", truncated: false });
     render(
       <FileManager
-        workspaceId="workspace-1"
+        {...fileManagerProps()}
         selectedPath="README.md"
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
         listFiles={vi.fn().mockResolvedValue(["README.md"])}
         readFile={readFile}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
       />,
     );
     expect(await screen.findByRole("heading", { name: "Project" })).toBeTruthy();
@@ -398,18 +335,14 @@ describe("FileManager", () => {
     const onSelectedPathChange = vi.fn();
     render(
       <FileManager
-        workspaceId="workspace-1"
+        {...fileManagerProps()}
         selectedPath="docs/guide.md"
         onSelectedPathChange={onSelectedPathChange}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
         listFiles={vi.fn().mockResolvedValue(["docs/guide.md", "src/config.ts"])}
         readFile={vi.fn().mockResolvedValue({
           content: "# Guide\n\n**Ready**\n\n| Item | State |\n| --- | --- |\n| Build | OK |\n\n[Config](../src/config.ts)",
           truncated: false,
         })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
       />,
     );
 
@@ -423,18 +356,13 @@ describe("FileManager", () => {
   it("renders CSV files as a table and switches to the raw text", async () => {
     render(
       <FileManager
-        workspaceId="workspace-1"
+        {...fileManagerProps()}
         selectedPath="data/sites.csv"
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
         listFiles={vi.fn().mockResolvedValue(["data/sites.csv"])}
         readFile={vi.fn().mockResolvedValue({
           content: 'site,city,demand\nS1,"Jakarta, ID",1200\nS2,Bandung,85.5\n',
           truncated: false,
         })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
       />,
     );
 
@@ -453,15 +381,10 @@ describe("FileManager", () => {
   it("formats and highlights JSON files and switches to the raw text", async () => {
     const { container } = render(
       <FileManager
-        workspaceId="workspace-1"
+        {...fileManagerProps()}
         selectedPath="config/areas.json"
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
         listFiles={vi.fn().mockResolvedValue(["config/areas.json"])}
         readFile={vi.fn().mockResolvedValue({ content: '{"name":"Jakarta","count":3}', truncated: false })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
       />,
     );
 
@@ -550,15 +473,8 @@ describe("FileManager", () => {
   it("collapses the file list independently from the panel", async () => {
     render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
-        onPanelWidthChange={vi.fn()}
+        {...fileManagerProps()}
         listFiles={vi.fn().mockResolvedValue(["README.md"])}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
       />,
     );
 
@@ -572,15 +488,9 @@ describe("FileManager", () => {
     const onPanelWidthChange = vi.fn();
     const view = render(
       <FileManager
-        workspaceId="workspace-1"
-        selectedPath={null}
-        onSelectedPathChange={vi.fn()}
-        onClose={vi.fn()}
-        panelWidth={360}
+        {...fileManagerProps()}
         onPanelWidthChange={onPanelWidthChange}
         listFiles={vi.fn().mockResolvedValue(["src/config.ts", "README.md"])}
-        readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
-        loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
       />,
     );
 
@@ -595,15 +505,9 @@ describe("FileManager", () => {
     const view = render(
       <div className="web-app-shell">
         <FileManager
-          workspaceId="workspace-1"
-          selectedPath={null}
-          onSelectedPathChange={vi.fn()}
-          onClose={vi.fn()}
-          panelWidth={360}
+          {...fileManagerProps()}
           onPanelWidthChange={onPanelWidthChange}
           listFiles={vi.fn().mockResolvedValue([])}
-          readFile={vi.fn().mockResolvedValue({ content: "", truncated: false })}
-          loadGitStatus={vi.fn().mockResolvedValue({ files: [] })}
         />
       </div>,
     );

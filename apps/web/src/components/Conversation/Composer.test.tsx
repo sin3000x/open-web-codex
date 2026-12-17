@@ -6,20 +6,26 @@ import Composer from "./Composer";
 
 afterEach(cleanup);
 
+function composerProps() {
+  return {
+    draft: "",
+    onDraftChange: vi.fn(),
+    onSend: vi.fn(),
+    onStop: vi.fn(),
+    running: false,
+    stopping: false,
+    busy: false,
+    disabled: false,
+    tokenUsage: null,
+  };
+}
+
 describe("Web Composer context usage", () => {
   it("disables Provider Fetch while the catalog request is loading", () => {
     const onWriteProvider = vi.fn();
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         catalogLoading
         currentProviderId="provider-1"
         providers={[{
@@ -47,14 +53,7 @@ describe("Web Composer context usage", () => {
   it("renders real context usage and hover details from token usage", () => {
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
+        {...composerProps()}
         tokenUsage={{
           total: {
             totalTokens: 42_000,
@@ -91,15 +90,7 @@ describe("Web Composer context usage", () => {
   it("keeps unreported usage unavailable even when the model context window is known", () => {
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         currentProviderId="deepseek"
         selectedModelId="deepseek-flash"
         providers={[{
@@ -123,14 +114,7 @@ describe("Web Composer context usage", () => {
   it("uses the selected model context setting for the context indicator", () => {
     const { rerender } = render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
+        {...composerProps()}
         tokenUsage={{
           total: {
             totalTokens: 32_000,
@@ -176,14 +160,7 @@ describe("Web Composer context usage", () => {
 
     rerender(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
+        {...composerProps()}
         tokenUsage={{
           total: {
             totalTokens: 32_000,
@@ -230,17 +207,7 @@ describe("Web Composer context usage", () => {
 
   it("does not invent usage when the context window is unavailable", () => {
     render(
-      <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
-      />,
+      <Composer {...composerProps()} />,
     );
 
     expect(screen.getByLabelText("Context usage unavailable")).not.toBeNull();
@@ -251,15 +218,9 @@ describe("Web Composer context usage", () => {
     const onSend = vi.fn();
     const view = render(
       <Composer
+        {...composerProps()}
         draft="English"
-        onDraftChange={vi.fn()}
         onSend={onSend}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
       />,
     );
 
@@ -280,15 +241,11 @@ describe("Web Composer context usage", () => {
     const onStop = vi.fn();
     const view = render(
       <Composer
+        {...composerProps()}
         draft="queued follow-up"
-        onDraftChange={vi.fn()}
         onSend={onSend}
         onStop={onStop}
         running
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
       />,
     );
 
@@ -298,15 +255,12 @@ describe("Web Composer context usage", () => {
 
     view.rerender(
       <Composer
+        {...composerProps()}
         draft="queued follow-up"
-        onDraftChange={vi.fn()}
         onSend={onSend}
         onStop={onStop}
         running
         stopping
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
       />,
     );
     expect(screen.getByRole("button", { name: "Stopping" }).hasAttribute("disabled")).toBe(true);
@@ -317,15 +271,11 @@ describe("Web Composer context usage", () => {
     const onStop = vi.fn();
     render(
       <Composer
+        {...composerProps()}
         draft="Follow up after this task"
-        onDraftChange={vi.fn()}
         onSend={onSend}
         onStop={onStop}
         running
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
       />,
     );
 
@@ -341,15 +291,7 @@ describe("Web Composer provider credentials", () => {
   it("does not report an empty built-in catalog as zero models", () => {
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         providers={[{
           id: "openai",
           name: "OpenAI",
@@ -374,15 +316,7 @@ describe("Web Composer provider credentials", () => {
     const onSelectProvider = vi.fn();
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         currentProviderId="openai"
         providers={[
           {
@@ -441,15 +375,7 @@ describe("Web Composer provider credentials", () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         currentProviderId="deepseek"
         providers={[{
           id: "deepseek",
@@ -495,15 +421,7 @@ describe("Web Composer provider credentials", () => {
   it("renders a model name and id as separate text rows", () => {
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         models={[{
           id: "deepseek-v4-flash",
           model: "deepseek-v4-flash",
@@ -524,15 +442,7 @@ describe("Web Composer provider credentials", () => {
     const onWriteProvider = vi.fn(async () => undefined);
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         currentProviderId="deepseek"
         selectedModelId="deepseek-flash"
         providers={[{
@@ -587,15 +497,7 @@ describe("Web Composer provider credentials", () => {
     const onWriteProvider = vi.fn(async () => undefined);
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         currentProviderId="gateway"
         providers={[{
           id: "gateway",
@@ -647,15 +549,7 @@ describe("Web Composer provider credentials", () => {
     const onWriteProvider = vi.fn(async () => undefined);
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         currentProviderId="deepseek"
         selectedModelId="deepseek-flash"
         providers={[{
@@ -685,15 +579,7 @@ describe("Web Composer provider credentials", () => {
   it("does not offer manual model entry for a built-in Provider", () => {
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         currentProviderId="openai"
         providers={[{
           id: "openai",
@@ -717,15 +603,7 @@ describe("Web Composer provider credentials", () => {
   it("uses 128000 as the actual context value when no value is configured", () => {
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         currentProviderId="deepseek"
         providers={[{
           id: "deepseek",
@@ -758,15 +636,7 @@ describe("Web Composer provider credentials", () => {
     const onWriteProvider = vi.fn(async () => undefined);
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         onWriteProvider={onWriteProvider}
       />,
     );
@@ -811,15 +681,7 @@ describe("Web Composer provider credentials", () => {
     const onWriteProvider = vi.fn(async () => undefined);
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         onWriteProvider={onWriteProvider}
       />,
     );
@@ -855,15 +717,7 @@ describe("Web Composer provider credentials", () => {
   it("keeps the automatic Chat capability separate from the model Tool search switch", () => {
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         currentProviderId="deepseek"
         providers={[{
           id: "deepseek",
@@ -899,15 +753,7 @@ describe("Web Composer provider credentials", () => {
   it("copies a Chat Provider without exposing a function-tool choice", () => {
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         providers={[{
           id: "deepseek",
           name: "DeepSeek",
@@ -934,15 +780,7 @@ describe("Web Composer provider credentials", () => {
   it("keeps the selected-map revision attachment without a generic processed-result picker", () => {
     render(
       <Composer
-        draft=""
-        onDraftChange={vi.fn()}
-        onSend={vi.fn()}
-        onStop={vi.fn()}
-        running={false}
-        stopping={false}
-        busy={false}
-        disabled={false}
-        tokenUsage={null}
+        {...composerProps()}
         mapCardAttachment={{ ref: "map-card-1", title: "Coverage" }}
       />,
     );
