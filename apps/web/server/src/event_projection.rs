@@ -1549,6 +1549,7 @@ async fn project_turnless_agent_terminal(
     Ok(())
 }
 
+#[derive(Default)]
 struct AgentExecutionObservation {
     status: Option<&'static str>,
     behavior: Option<String>,
@@ -1564,22 +1565,16 @@ fn agent_execution_observation(event: &ProjectedEvent) -> Option<AgentExecutionO
         "codex.turn.started" => Some(AgentExecutionObservation {
             status: Some("running"),
             behavior: Some("Started working".to_string()),
-            progress: None,
-            approval_id: None,
             clear_waiting: true,
-            increment_wait_cycle: false,
-            result_summary: None,
+            ..Default::default()
         }),
         "codex.turn.completed" => {
             let outcome = projected_turn_terminal_outcome(&event.payload);
             Some(AgentExecutionObservation {
                 status: Some(outcome.execution_status()),
                 behavior: Some(outcome.execution_behavior().to_string()),
-                progress: None,
-                approval_id: None,
                 clear_waiting: true,
-                increment_wait_cycle: false,
-                result_summary: None,
+                ..Default::default()
             })
         }
         "platform.approval.requested" => {
@@ -1601,21 +1596,15 @@ fn agent_execution_observation(event: &ProjectedEvent) -> Option<AgentExecutionO
                 } else {
                     "Waiting for approval".to_string()
                 }),
-                progress: None,
                 approval_id,
-                clear_waiting: false,
-                increment_wait_cycle: false,
-                result_summary: None,
+                ..Default::default()
             })
         }
         "platform.approval.resolved" => Some(AgentExecutionObservation {
             status: Some("running"),
             behavior: Some("Input or approval resolved; continuing work".to_string()),
-            progress: None,
-            approval_id: None,
             clear_waiting: true,
-            increment_wait_cycle: false,
-            result_summary: None,
+            ..Default::default()
         }),
         "codex.item.started" | "codex.item.completed" => project_agent_item_observation(event),
         _ => None,
@@ -1643,11 +1632,9 @@ fn project_agent_item_observation(event: &ProjectedEvent) -> Option<AgentExecuti
             } else {
                 "Waiting for Agent updates".to_string()
             }),
-            progress: None,
-            approval_id: None,
             clear_waiting: completed,
             increment_wait_cycle: !completed,
-            result_summary: None,
+            ..Default::default()
         });
     }
     if item_type == "agentMessage" && completed {
@@ -1666,34 +1653,22 @@ fn project_agent_item_observation(event: &ProjectedEvent) -> Option<AgentExecuti
         };
         return Some(AgentExecutionObservation {
             status: (phase == "final_answer").then_some("completed"),
-            behavior: Some(behavior.to_string()),
+            behavior: Some(behavior),
+            result_summary: if phase == "final_answer" {
+                progress.clone()
+            } else {
+                None
+            },
             progress,
-            approval_id: None,
             clear_waiting: phase == "final_answer",
-            increment_wait_cycle: false,
-            result_summary: (phase == "final_answer")
-                .then(|| data.get("text").and_then(Value::as_str))
-                .flatten()
-                .and_then(|value| bounded_runtime_text(value, 1_000)),
+            ..Default::default()
         });
     }
 
     let descriptor = project_agent_item_descriptor(item_type, data, completed)?;
-    let verb = if descriptor.failed {
-        "Could not complete"
-    } else if completed {
-        "Completed"
-    } else {
-        "Using"
-    };
     Some(AgentExecutionObservation {
-        status: None,
-        behavior: Some(format!("{verb} {}", descriptor.label)),
-        progress: None,
-        approval_id: None,
-        clear_waiting: false,
-        increment_wait_cycle: false,
-        result_summary: None,
+        behavior: Some(descriptor.behavior(completed)),
+        ..Default::default()
     })
 }
 
@@ -1703,6 +1678,19 @@ pub(crate) struct AgentItemDescriptor {
     pub(crate) label: String,
     pub(crate) detail: Option<String>,
     pub(crate) failed: bool,
+}
+
+impl AgentItemDescriptor {
+    pub(crate) fn behavior(&self, completed: bool) -> String {
+        let verb = if self.failed {
+            "Could not complete"
+        } else if completed {
+            "Completed"
+        } else {
+            "Using"
+        };
+        format!("{verb} {}", self.label)
+    }
 }
 
 /// Project only the safe, bounded descriptor shared by live Agent execution
@@ -1988,7 +1976,7 @@ async fn next_agent_execution_ordinal(
     .map_err(|error| format!("Agent task ordinal error: {error}"))
 }
 
-fn normalize_agent_tool(value: &str) -> String {
+pub(crate) fn normalize_agent_tool(value: &str) -> String {
     value
         .chars()
         .filter(|character| character.is_ascii_alphanumeric())

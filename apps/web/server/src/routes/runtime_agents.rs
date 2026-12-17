@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::event_projection::{
-    bounded_runtime_text, project_agent_item_descriptor, projected_turn_terminal_outcome,
-    ProjectedTurnTerminalOutcome,
+    bounded_runtime_text, normalize_agent_tool, project_agent_item_descriptor,
+    projected_turn_terminal_outcome, AgentItemDescriptor, ProjectedTurnTerminalOutcome,
 };
 use crate::middleware::auth::AuthenticatedUser;
 
@@ -129,7 +129,7 @@ pub async fn list_activities_for_run(
 
     let execution_rows = sqlx::query(
         "SELECT DISTINCT ON (agent_thread_id)
-                agent_thread_id, task, latest_progress, status
+                agent_thread_id, task
          FROM runtime_agent_execution_projections
          WHERE root_run_id = $1 AND organization_id = $2
          ORDER BY agent_thread_id, ordinal DESC",
@@ -139,39 +139,20 @@ pub async fn list_activities_for_run(
     .fetch_all(&state.db)
     .await
     .map_err(database_error)?;
-    let projection_wait_context = execution_rows
+    // Seed each Thread with the latest persisted task. As we replay the bounded
+    // event window, an observed assignment supersedes that Thread's seed.
+    let mut tasks = execution_rows
         .into_iter()
-        .map(|row| {
-            let task = row
-                .get::<Option<String>, _>("task")
-                .as_deref()
-                .and_then(wait_task_summary);
-            let latest_progress = row
-                .get::<Option<String>, _>("latest_progress")
-                .as_deref()
-                .and_then(wait_progress_summary);
-            let status = row.get::<String, _>("status");
-            (
+        .filter_map(|row| {
+            let task = row.get::<Option<String>, _>("task")?;
+            Some((
                 row.get::<String, _>("agent_thread_id"),
-                WaitTaskContext {
-                    task,
-                    latest_progress,
-                    active: !matches!(
-                        status.as_str(),
-                        "completed"
-                            | "failed"
-                            | "rejected"
-                            | "cancelled"
-                            | "timeout"
-                            | "interrupted"
-                    ),
-                },
-            )
+                summarize_wait_text(&task, 240)?,
+            ))
         })
         .collect::<HashMap<_, _>>();
 
     let mut assignments = HashMap::<String, RuntimeAgentActivity>::new();
-    let mut wait_context = HashMap::<String, WaitTaskContext>::new();
     let mut activities = Vec::new();
     for row in rows {
         let event = ActivityEvent {
@@ -184,10 +165,7 @@ pub async fn list_activities_for_run(
             payload: row.get("payload"),
             created_at: row.get("created_at"),
         };
-        update_wait_context(&event, &mut wait_context);
-        for activity in
-            project_activities_with_wait_context(event, &wait_context, &projection_wait_context)
-        {
+        for activity in project_activities_with_tasks(event, &mut tasks) {
             if activity.kind == RuntimeAgentActivityKind::Assignment && activity.turn_id.is_none() {
                 assignments.insert(activity.thread_id.clone(), activity);
             } else {
@@ -301,20 +279,12 @@ struct ActivityEvent {
 
 #[cfg(test)]
 fn project_activities(event: ActivityEvent) -> Vec<RuntimeAgentActivity> {
-    project_activities_with_wait_context(event, &HashMap::new(), &HashMap::new())
+    project_activities_with_tasks(event, &mut HashMap::new())
 }
 
-#[derive(Debug, Clone, Default)]
-struct WaitTaskContext {
-    task: Option<String>,
-    latest_progress: Option<String>,
-    active: bool,
-}
-
-fn project_activities_with_wait_context(
+fn project_activities_with_tasks(
     event: ActivityEvent,
-    wait_context: &HashMap<String, WaitTaskContext>,
-    projection_wait_context: &HashMap<String, WaitTaskContext>,
+    tasks: &mut HashMap<String, String>,
 ) -> Vec<RuntimeAgentActivity> {
     let data = event.payload.get("data").unwrap_or(&Value::Null);
     let item_type = event
@@ -323,85 +293,67 @@ fn project_activities_with_wait_context(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let completed = event.event_type == "codex.item.completed";
-    let is_collaboration_item = matches!(item_type, "collabAgentToolCall" | "collabToolCall");
-    let collaboration_tool = is_collaboration_item
-        .then(|| {
-            data.get("tool")
-                .and_then(Value::as_str)
-                .map(normalize_tool_name)
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-
-    if is_collaboration_item && matches!(collaboration_tool.as_str(), "wait" | "waitagent") {
-        // Wait is durable execution state, not a new timeline message. The
-        // execution projection carries the cycle count and current behavior.
-        return Vec::new();
-    }
-
-    if is_collaboration_item && !completed {
-        let prompt = data.get("prompt").and_then(Value::as_str);
-        let detail = prompt.and_then(bounded_detail);
-        let title = match (
-            collaboration_tool.as_str(),
-            prompt.and_then(brief_description),
-        ) {
-            ("spawnagent", Some(summary)) => format!("Starting: {summary}"),
-            ("sendinput" | "sendmessage" | "followuptask", Some(summary)) => {
-                format!("Sending instructions: {summary}")
-            }
-            ("spawnagent", None) => "Starting Agent task".to_string(),
-            ("sendinput" | "sendmessage" | "followuptask", None) => {
-                "Sending Agent instructions".to_string()
-            }
+    if matches!(item_type, "collabAgentToolCall" | "collabToolCall") {
+        let tool = data
+            .get("tool")
+            .and_then(Value::as_str)
+            .map(normalize_agent_tool)
+            .unwrap_or_default();
+        let (kind, prefix, fallback) = match (tool.as_str(), completed) {
+            ("spawnagent", false) => (
+                RuntimeAgentActivityKind::Assignment,
+                "Starting",
+                "Starting Agent task",
+            ),
+            ("spawnagent", true) => (
+                RuntimeAgentActivityKind::Assignment,
+                "Assigned",
+                "Task assigned",
+            ),
+            ("sendinput" | "sendmessage" | "followuptask", false) => (
+                RuntimeAgentActivityKind::Guidance,
+                "Sending instructions",
+                "Sending Agent instructions",
+            ),
+            ("sendinput" | "sendmessage" | "followuptask", true) => (
+                RuntimeAgentActivityKind::Guidance,
+                "Instructions",
+                "Supervisor sent instructions",
+            ),
+            // Wait cycles belong to the execution projection, not the timeline.
             _ => return Vec::new(),
         };
-        let kind = if collaboration_tool == "spawnagent" {
-            RuntimeAgentActivityKind::Assignment
-        } else {
-            RuntimeAgentActivityKind::Guidance
-        };
-        return vec![activity(
-            &event,
-            event.thread_id.clone(),
-            kind,
-            RuntimeAgentActivityStatus::Running,
-            &title,
-            detail,
-        )];
-    }
-
-    if is_collaboration_item && completed {
-        if !matches!(
-            collaboration_tool.as_str(),
-            "spawnagent" | "sendinput" | "sendmessage" | "followuptask"
-        ) {
-            return Vec::new();
-        }
-        let Some(prompt) = data.get("prompt").and_then(Value::as_str) else {
-            return Vec::new();
-        };
-        let detail = bounded_detail(prompt);
-        let (kind, status, title) = match collaboration_tool.as_str() {
-            "spawnagent" => (
-                RuntimeAgentActivityKind::Assignment,
-                RuntimeAgentActivityStatus::Pending,
-                brief_description(prompt)
-                    .map(|summary| format!("Assigned: {summary}"))
-                    .unwrap_or_else(|| "Task assigned".to_string()),
-            ),
-            "sendinput" | "sendmessage" | "followuptask" => (
-                RuntimeAgentActivityKind::Guidance,
+        let prompt = data.get("prompt").and_then(Value::as_str);
+        let title = prompt
+            .and_then(brief_description)
+            .map(|summary| format!("{prefix}: {summary}"))
+            .unwrap_or_else(|| fallback.to_string());
+        let detail = prompt.and_then(bounded_detail);
+        if !completed {
+            return vec![activity(
+                &event,
+                event.thread_id.clone(),
+                kind,
                 RuntimeAgentActivityStatus::Running,
-                brief_description(prompt)
-                    .map(|summary| format!("Instructions: {summary}"))
-                    .unwrap_or_else(|| "Supervisor sent instructions".to_string()),
-            ),
-            _ => unreachable!("collaboration tool name was checked above"),
+                &title,
+                detail,
+            )];
+        }
+        let Some(prompt) = prompt else {
+            return Vec::new();
+        };
+        let task = summarize_wait_text(prompt, 240);
+        let status = if kind == RuntimeAgentActivityKind::Assignment {
+            RuntimeAgentActivityStatus::Pending
+        } else {
+            RuntimeAgentActivityStatus::Running
         };
         return string_list(data.get("receiverThreadIds"))
             .into_iter()
             .map(|thread_id| {
+                if let Some(task) = &task {
+                    tasks.insert(thread_id.clone(), task.clone());
+                }
                 let mut projected = activity(
                     &event,
                     thread_id,
@@ -410,10 +362,7 @@ fn project_activities_with_wait_context(
                     &title,
                     detail.clone(),
                 );
-                // The collaboration item belongs to the sender's Turn. The
-                // receiver's task node is bound only when its own next Turn
-                // starts, otherwise a queued follow-up could steal the
-                // previous task's remaining activity.
+                // The sender's Turn cannot bind the receiver's next task.
                 projected.turn_id = None;
                 projected
             })
@@ -489,21 +438,18 @@ fn project_activities_with_wait_context(
     )
     .then(|| project_agent_item_descriptor(item_type, data, completed))
     .flatten();
-    let subject = item_descriptor
-        .as_ref()
-        .map(|descriptor| descriptor.subject.clone());
-    let item_detail = item_descriptor.and_then(|descriptor| descriptor.detail);
+    let task_event_title = |prefix: &str, fallback: &str| {
+        tasks
+            .get(&event.thread_id)
+            .and_then(|task| brief_description(task))
+            .map(|summary| format!("{prefix}: {summary}"))
+            .unwrap_or_else(|| fallback.to_string())
+    };
     let projected = match event.event_type.as_str() {
         "codex.turn.started" => Some((
             RuntimeAgentActivityKind::TurnStarted,
             RuntimeAgentActivityStatus::Running,
-            task_event_title(
-                "Started",
-                "Started working",
-                &event.thread_id,
-                wait_context,
-                projection_wait_context,
-            ),
+            task_event_title("Started", "Started working"),
         )),
         "codex.turn.completed" => {
             let outcome = projected_turn_terminal_outcome(&event.payload);
@@ -511,13 +457,7 @@ fn project_activities_with_wait_context(
                 ProjectedTurnTerminalOutcome::Completed => (
                     RuntimeAgentActivityKind::TurnCompleted,
                     RuntimeAgentActivityStatus::Completed,
-                    task_event_title(
-                        "Completed",
-                        "Finished this work cycle",
-                        &event.thread_id,
-                        wait_context,
-                        projection_wait_context,
-                    ),
+                    task_event_title("Completed", "Finished this work cycle"),
                 ),
                 ProjectedTurnTerminalOutcome::Interrupted => (
                     RuntimeAgentActivityKind::Interrupted,
@@ -550,13 +490,7 @@ fn project_activities_with_wait_context(
         "codex.thread.completed" => Some((
             RuntimeAgentActivityKind::Completed,
             RuntimeAgentActivityStatus::Completed,
-            task_event_title(
-                "Completed",
-                "Completed the assigned work",
-                &event.thread_id,
-                wait_context,
-                projection_wait_context,
-            ),
+            task_event_title("Completed", "Completed the assigned work"),
         )),
         "codex.thread.failed" => Some((
             RuntimeAgentActivityKind::Failed,
@@ -597,13 +531,16 @@ fn project_activities_with_wait_context(
                 },
             ))
         }
-        "codex.item.started" | "codex.item.completed" => {
-            project_item_activity(item_type, data, completed)
-        }
+        "codex.item.started" | "codex.item.completed" => item_descriptor
+            .as_ref()
+            .map(|descriptor| project_item_activity(descriptor, completed)),
         _ => None,
     };
     projected
         .map(|(kind, status, title)| {
+            let (item_detail, subject) = item_descriptor
+                .map(|item| (item.detail, Some(item.subject)))
+                .unwrap_or_default();
             vec![activity_with_subject(
                 &event,
                 event.thread_id.clone(),
@@ -617,32 +554,10 @@ fn project_activities_with_wait_context(
         .unwrap_or_default()
 }
 
-fn task_event_title(
-    prefix: &str,
-    fallback: &str,
-    thread_id: &str,
-    wait_context: &HashMap<String, WaitTaskContext>,
-    projection_wait_context: &HashMap<String, WaitTaskContext>,
-) -> String {
-    let task = wait_context
-        .get(thread_id)
-        .and_then(|entry| entry.task.as_deref())
-        .or_else(|| {
-            projection_wait_context
-                .get(thread_id)
-                .and_then(|entry| entry.task.as_deref())
-        });
-    task.and_then(brief_description)
-        .map(|summary| format!("{prefix}: {summary}"))
-        .unwrap_or_else(|| fallback.to_string())
-}
-
 fn project_item_activity(
-    item_type: &str,
-    data: &Value,
+    descriptor: &AgentItemDescriptor,
     completed: bool,
-) -> Option<(RuntimeAgentActivityKind, RuntimeAgentActivityStatus, String)> {
-    let descriptor = project_agent_item_descriptor(item_type, data, completed)?;
+) -> (RuntimeAgentActivityKind, RuntimeAgentActivityStatus, String) {
     let (kind, status) = if descriptor.failed {
         (
             RuntimeAgentActivityKind::ToolFailed,
@@ -659,88 +574,11 @@ fn project_item_activity(
             RuntimeAgentActivityStatus::Running,
         )
     };
-    let verb = if descriptor.failed {
-        "Could not complete"
-    } else if completed {
-        "Completed"
-    } else {
-        "Using"
-    };
-    Some((
+    (
         kind,
         status,
-        format!("{verb} {}", descriptor.label)
-            .chars()
-            .take(240)
-            .collect(),
-    ))
-}
-
-fn update_wait_context(event: &ActivityEvent, wait_context: &mut HashMap<String, WaitTaskContext>) {
-    if event.event_type == "codex.item.completed"
-        && matches!(
-            event.payload.get("itemType").and_then(Value::as_str),
-            Some("collabAgentToolCall" | "collabToolCall")
-        )
-    {
-        let data = event.payload.get("data").unwrap_or(&Value::Null);
-        let tool = data
-            .get("tool")
-            .and_then(Value::as_str)
-            .map(normalize_tool_name)
-            .unwrap_or_default();
-        if matches!(
-            tool.as_str(),
-            "spawnagent" | "sendinput" | "sendmessage" | "followuptask"
-        ) {
-            let task = data
-                .get("prompt")
-                .and_then(Value::as_str)
-                .and_then(wait_task_summary);
-            for thread_id in string_list(data.get("receiverThreadIds")) {
-                let entry = wait_context.entry(thread_id).or_default();
-                if task.is_some() {
-                    entry.task = task.clone();
-                }
-                entry.active = true;
-            }
-        }
-    }
-
-    if event.event_type == "codex.item.completed"
-        && event.payload.get("itemType").and_then(Value::as_str) == Some("agentMessage")
-    {
-        let data = event.payload.get("data").unwrap_or(&Value::Null);
-        if data.get("phase").and_then(Value::as_str) == Some("commentary") {
-            if let Some(progress) = data
-                .get("text")
-                .and_then(Value::as_str)
-                .and_then(wait_progress_summary)
-            {
-                wait_context
-                    .entry(event.thread_id.clone())
-                    .or_default()
-                    .latest_progress = Some(progress);
-            }
-        }
-    }
-
-    if matches!(
-        event.event_type.as_str(),
-        "codex.thread.completed" | "codex.thread.failed"
-    ) {
-        if let Some(entry) = wait_context.get_mut(&event.thread_id) {
-            entry.active = false;
-        }
-    }
-}
-
-fn wait_task_summary(value: &str) -> Option<String> {
-    summarize_wait_text(value, 240)
-}
-
-fn wait_progress_summary(value: &str) -> Option<String> {
-    summarize_wait_text(value, 240)
+        descriptor.behavior(completed).chars().take(240).collect(),
+    )
 }
 
 fn summarize_wait_text(value: &str, max_chars: usize) -> Option<String> {
@@ -853,14 +691,6 @@ fn public_execution_text(value: Option<String>, max_chars: usize) -> Option<Stri
     value
         .as_deref()
         .and_then(|value| bounded_runtime_text(value, max_chars))
-}
-
-fn normalize_tool_name(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
 }
 
 async fn ensure_run_access(
@@ -996,18 +826,10 @@ mod tests {
         );
 
         let mut wait_context = HashMap::new();
-        wait_context.insert(
-            "child-thread".to_string(),
-            WaitTaskContext {
-                task: Some(prompt.to_string()),
-                latest_progress: None,
-                active: true,
-            },
-        );
-        let started = project_activities_with_wait_context(
+        wait_context.insert("child-thread".to_string(), prompt.to_string());
+        let started = project_activities_with_tasks(
             event("codex.turn.started", "child-thread", Value::Null),
-            &wait_context,
-            &HashMap::new(),
+            &mut wait_context,
         );
         assert_eq!(
             started[0].title,
@@ -1148,22 +970,16 @@ mod tests {
         let mut wait_context = HashMap::new();
         wait_context.insert(
             "child-thread".to_string(),
-            WaitTaskContext {
-                task: Some("Validate the planning dataset.".to_string()),
-                latest_progress: None,
-                active: true,
-            },
+            "Validate the planning dataset.".to_string(),
         );
 
-        let started = project_activities_with_wait_context(
+        let started = project_activities_with_tasks(
             event("codex.turn.started", "child-thread", Value::Null),
-            &wait_context,
-            &HashMap::new(),
+            &mut wait_context,
         );
-        let completed = project_activities_with_wait_context(
+        let completed = project_activities_with_tasks(
             event("codex.turn.completed", "child-thread", Value::Null),
-            &wait_context,
-            &HashMap::new(),
+            &mut wait_context,
         );
 
         assert_eq!(started[0].title, "Started: Validate the planning dataset.");
@@ -1565,18 +1381,14 @@ mod tests {
     }
 
     #[test]
-    fn describes_wait_cycle_with_the_current_agent_task_and_progress() {
+    fn omits_wait_cycles_from_task_activity() {
         let mut wait_context = HashMap::new();
         wait_context.insert(
             "child-thread".to_string(),
-            WaitTaskContext {
-                task: Some("Generate the Indonesia demo data.".to_string()),
-                latest_progress: Some("Writing city and warehouse files.".to_string()),
-                active: true,
-            },
+            "Generate the Indonesia demo data.".to_string(),
         );
 
-        let activities = project_activities_with_wait_context(
+        let activities = project_activities_with_tasks(
             event(
                 "codex.item.started",
                 "root-thread",
@@ -1590,18 +1402,17 @@ mod tests {
                     }
                 }),
             ),
-            &wait_context,
-            &HashMap::new(),
+            &mut wait_context,
         );
 
         assert!(activities.is_empty());
     }
 
     #[test]
-    fn derives_wait_description_from_persisted_assignment_and_progress_events() {
+    fn keeps_assignment_title_through_commentary_and_wait() {
         let mut wait_context = HashMap::new();
-        update_wait_context(
-            &event(
+        project_activities_with_tasks(
+            event(
                 "codex.item.completed",
                 "root-thread",
                 json!({
@@ -1615,8 +1426,8 @@ mod tests {
             ),
             &mut wait_context,
         );
-        update_wait_context(
-            &event(
+        project_activities_with_tasks(
+            event(
                 "codex.item.completed",
                 "child-thread",
                 json!({
@@ -1630,7 +1441,7 @@ mod tests {
             &mut wait_context,
         );
 
-        let activities = project_activities_with_wait_context(
+        let activities = project_activities_with_tasks(
             event(
                 "codex.item.started",
                 "root-thread",
@@ -1644,10 +1455,13 @@ mod tests {
                     }
                 }),
             ),
-            &wait_context,
-            &HashMap::new(),
+            &mut wait_context,
         );
 
+        assert_eq!(
+            wait_context["child-thread"],
+            "Prepare the warehouse network demo."
+        );
         assert!(activities.is_empty());
     }
 
