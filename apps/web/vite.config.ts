@@ -58,7 +58,7 @@ export default defineConfig({
     __APP_GIT_BRANCH__: JSON.stringify(gitBranch()),
   },
   server: {
-    host: process.env.OPEN_WEB_CODEX_FRONTEND_HOST ?? "127.0.0.1",
+    host: process.env.OPEN_WEB_CODEX_FRONTEND_HOST ?? "0.0.0.0",
     port: Number(process.env.OPEN_WEB_CODEX_FRONTEND_PORT ?? 1420),
     strictPort: true,
     allowedHosts: true,
