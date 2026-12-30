@@ -87,7 +87,7 @@ method。arguments 和 expected result 是有界 JSON，不通过最终自然语
 - `inline_geojson_map_card`：媒体类型必须是
   `application/vnd.open-web-codex.map-card+json`，使用平台版本化 verifier。
 
-完整示例见[仓网交付](../warehouse-copilot.md#4-精确声明浏览器交付)。
+完整示例见[仓网交付](../warehouse-copilot.md#3-精确声明浏览器交付)。
 
 ## 验证
 

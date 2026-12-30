@@ -93,7 +93,9 @@ Role 的 `name` 必须与 `[[agents]].id` 相同；启用的 Skill 必须出现�
 ## Tool 准备或 stdio 失败
 
 如果失败停在 `prepare`：检查 Python/Node manifest 与精确 lock、Python module entry、声明的
-platform package。不要在 Server 启动时执行 `pip install` 或 `npm install`。
+platform package。若 Python 依赖意外进入 Rust 源码构建，检查 PATH 中的 python3 与锁定
+依赖的预编译包是否匹配。可将 Python 3.12 临时放在 PATH 首位后重跑文档检查。
+不要在 Server 启动时执行 `pip install` 或 `npm install`。
 
 如果失败停在 `dev` 或 stdio smoke：确认 stdout 没有普通日志污染 MCP 帧；诊断写 stderr；入口
 模块能在准备好的依赖环境中启动；所需环境来自 typed binding，不依赖 shell 当前目录猜测。

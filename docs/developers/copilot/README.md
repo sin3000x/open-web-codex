@@ -20,7 +20,7 @@
 | 路线 | 从哪里开始 | 完成结果 |
 | --- | --- | --- |
 | 第一次开发 | [30 分钟做出第一个 Copilot](first-copilot.md) | 一个业务中性的单 Agent 包，含 typed Tool、两条测试、完整 `check` 和 Web 真调用 |
-| 维护真实仓网 | [开发仓网 Copilot](warehouse-copilot.md) | 理解共享 Planner/Maps、单/多 Agent 两个包和三轮地图验收 |
+| 维护真实仓网 | [开发仓网 Copilot](warehouse-copilot.md) | 理解共享 Planner/Maps、单 Agent 包和三轮地图验收 |
 | 查合同或排错 | [概念](concepts.md) → [测试与排错](testing-and-troubleshooting.md) → [参考](reference/cli.md) | 能判断问题属于装配、Role、Tool、Runtime 还是 Web |
 
 第一次开发不要先读架构历史，也不要手改本机配置。主线只有一个命令入口：

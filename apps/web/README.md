@@ -167,40 +167,10 @@ failure is classified from the bounded timeline; because model randomness is
 not a mechanism fix, any manual retry is owned by the operator and limited to
 two attempts.
 
-Each gate refreshes the temporary Provider's model catalog through the official
-Provider API, then persists `supportsSearchTool=true` for the exact
-`deepseek-v4-flash` model through the typed model metadata endpoint. It does
-not write `model_catalog_json`, infer capabilities from the model name, or retry
-with prompt variants. The multi business task must add only
-`WH-CANDIDATE-BALIKPAPAN` to the baseline and return both city-count and
-demand-weighted 12h coverage-rate deltas. A missing typed business result is a
-typed failure. The Provider capability, Run, Workspace and Project are restored
-or removed in terminal cleanup.
-
-The default `observe` mode never rewrites `tool_choice`; the optional
-`force_first_tool` mode is diagnostic only. The Chat bridge preserves completed
-client ToolSearch call/output pairs from canonical Thread history and projects
-their loaded schemas and reverse targets into each current Chat request; it
-consumes internal metadata locally and never serializes it into Chat `messages`.
-The production gate verifies
-structured Skill selection, Data preparation, Network route/12h calculation,
-a typed Balikpapan facility-change assessment, and completed
-`create_network_map_card` delivery with canonical provenance.
-All generated Workspace files are constrained to
-`outputs/warehouse-network/{prepared,requests,calculations,deliverables}/`; the
-gate rejects root-level or source-directory outputs.
-
-The D6 warehouse package gate disables `shell_tool` in the native Root, Data
-and Network Role configs only; it does not change the Profile-wide capability
-set. Root retains native collaboration, `tool_search` and user-input tools,
-while the child Roles retain their typed domain MCP surfaces. The Data and map
-Skills treat successful preparation and `create_network_map_card` results as
-terminal Tool outcomes, so the model must hand off or deliver the returned
-reference instead of continuing exploratory or low-level map calls. The real
-gate timeline records bounded typed map status/errors and producer provenance;
-it never records keys, full prompts, schemas or arguments. A model-side typed
-failure or an unexposed wire name such as `bash` remains a failure and is not
-presented as a successful map delivery or shell capability.
+Keep tool choice in observe mode for acceptance. Forced tool selection is
+diagnostic only. Record bounded failure codes and provenance. Exclude secrets,
+full prompts, schemas and arguments. For business rules see the
+[warehouse guide](../../docs/developers/copilot/warehouse-copilot.md).
 
 ## Layout
 

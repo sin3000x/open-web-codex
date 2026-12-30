@@ -155,6 +155,12 @@ DATABASE_URL="$(<.local/database-url)" ./scripts/run-local.sh --background
 
 ## 不兼容开发 schema 的显式重建
 
+已应用的 SQL 只追加，维护 apps/web/migrations/SHA256SUMS，用
+`./scripts/check-migration-integrity.sh` 验证。不得忽略校验、自动修表或双读。
+显式重建前确认开发库、PostgreSQL 客户端与服务器大版本一致、加密配置导出可恢复。
+任一检查失败时在删除前停止。验证空库初始化、配置恢复和连续两次启动。
+[Thread 重构](thread-turn-refactor-plan.md)允许一次整套基线切换，尚未执行。
+
 `run-local` 和 `--restart` 永远不会猜测、修补或删除已有数据库行。当前 schema 不再兼容
 旧的内联地图卡片投影：卡片必须指向 provider-owned `map_card_spec`，不能从旧 renderer payload
 反推这个引用。因此，遇到 migration 因旧开发数据停止时，必须显式重建开发库，而不是将新列改为
@@ -213,19 +219,17 @@ Cargo 构建进度。完整的构建与环境准备详情位于
 
 ## 真实平台端到端验证
 
-先用独立数据库和数据目录启动真实 Server，再从 `apps/web` 运行：
+使用隔离数据库、独立数据目录和真实 Codex Server。以下命令在 apps/web 运行。
+第一条用本地确定性 Chat 剧本验证原生工具链。第二条需要已配置的真实 Provider，
+会产生模型调用费用。先核对 scripts/real-deepseek/harness.mjs 中的 Provider ID 和环境设置。
 
 ```bash
-E2E_BASE_URL=http://127.0.0.1:4810 \
-DEEPSEEK_API_KEY_FILE=/absolute/path/to/deepseek-key \
-npm run test:e2e:real-platform
+E2E_BASE_URL=http://127.0.0.1:4810 npm run test:e2e:real-platform
+E2E_REAL_DEEPSEEK=1 E2E_BASE_URL=http://127.0.0.1:4810 npm run test:e2e:real-deepseek-single-agent
 ```
 
-该用例使用真实 Codex Binary 和第三方 Chat Provider，创建独立 managed
-Project、主 Thread 与延时 Thread，并验证消息流事件顺序、代码执行、文件树和
-文件预览、Provider 新增/切换/上下文更新、真实 stdio MCP 调用、审批请求和
-决策、Thread 运行态收敛、跨 Thread 历史恢复，以及实时事件与持久重放一致性。
-密钥只从环境变量或权限受限的文件读取，不写入源码、日志或测试结果。
+确定性门核对基线计算和精确地图引用，真实模型门核对最少新增仓与报价依据。
+完整前置条件和断言见 [Web 验证说明](../apps/web/README.md#validation)。
 
 ## 浏览器纵向流程
 

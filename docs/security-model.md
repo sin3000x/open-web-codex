@@ -351,4 +351,4 @@ GeoJSON 字节。
 当前单用户入口、单配置 Profile Host、Bearer Session、未完成的 fresh-schema
 PostgreSQL 复验、Run/Thread 作用域 Artifact，以及尚未验证的执行授权上下文都不是
 生产安全完成态。最新边界以 [能力基线](capability-baseline.md) 为准，修复顺序以
-[开发计划](development-plan.md) 和 [路线图](roadmap.md) 为准。
+[开发计划](development-plan.md) 为准。

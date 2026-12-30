@@ -257,6 +257,11 @@ For every official sync:
    comparison, validation, and next action. Do not retain historical status
    narratives here.
 
+Before expanding a patch, document why configuration, app-server v2, packages
+and the Platform cannot meet the requirement. Identify the minimal crates and
+files, typed inputs and outputs, capability gate, isolated tests, replay steps
+and upstream removal condition.
+
 For every convergence change:
 
 1. Add its source files to the inventory with one of the four classifications.

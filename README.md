@@ -1,8 +1,7 @@
 # open-web-codex
 
-`open-web-codex` is a self-hosted, browser-first Codex workbench. It combines the
-Self-hosted browser workbench and platform host with a narrowly customized
-Codex runtime in one repository.
+`open-web-codex` is a self-hosted, browser-first Codex workbench. The browser, platform server
+and customized Codex runtime live in this repository.
 
 The product keeps the responsibilities deliberately separate:
 
@@ -19,12 +18,6 @@ The product keeps the responsibilities deliberately separate:
 apps/web/                 Browser client and session-backed platform server
 codex/                    Customized Codex runtime subtree
 docs/README.md            Documentation authority and reading paths
-docs/product-vision.md    Long-term product north star
-docs/product-design.md    V1 product requirements and release scope
-docs/architecture.md      Current technical architecture and ownership
-docs/capability-baseline.md  Current verified capability evidence
-docs/roadmap.md           Accepted medium-term stage order
-docs/development-plan.md  Current and next milestone plan
 docs/codex-upstream-sync.md
 scripts/                  Monorepo and upstream-sync tooling
 ```
@@ -138,22 +131,10 @@ into the `codex/` subtree:
 Read [the upstream sync runbook](docs/codex-upstream-sync.md) before resolving a
 non-trivial sync conflict.
 
-## Canonical documents
+## Documentation
 
-- [Documentation map](docs/README.md)
-- [Product vision](docs/product-vision.md)
-- [Product design](docs/product-design.md)
-- [Enterprise multi-Agent architecture](docs/enterprise-agent-platform-architecture.md)
-- [Current architecture](docs/architecture.md)
-- [Security model](docs/security-model.md)
-- [Capability baseline](docs/capability-baseline.md)
-- [Roadmap](docs/roadmap.md)
-- [Development plan](docs/development-plan.md)
-
-## Extension guides
-
-- [Domain Agent extension architecture](docs/domain-agent-extension-architecture.md)
-- [Skills, MCP, and custom UI extensions](docs/custom-skills-mcp-ui-guide.md)
+See the [documentation map](docs/README.md), [Thread and Turn refactor plan](docs/thread-turn-refactor-plan.md)
+and [Copilot developer guide](docs/developers/copilot/README.md).
 
 The original component licenses remain in `apps/web/LICENSE` and `codex/LICENSE`.
 See [LICENSES.md](LICENSES.md) for the repository licensing map.

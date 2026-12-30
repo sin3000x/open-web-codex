@@ -8,12 +8,11 @@
 | 适用范围 | `wire_api = "chat"` 的第三方 Provider |
 | 规范所有者 | `codex/codex-rs/codex-api` |
 | 下游消费者 | Codex Core、app-server、Platform event projection、WebApp/TUI |
-| 实施计划 | `docs/chat-responses-translation-plan.md` |
 
 本文定义 Chat Completions、Responses API 和 Codex 内部事件之间的规范化语义，
 并规定 Assistant 内嵌可视化指令如何跨两种 wire 保持不变。它是 Provider Chat
 transport 的长期转译合同；具体 Artifact 注册和浏览器渲染由
-`docs/adr/005-map-reply-cards.md` 定义，不改变 Thread/Turn、工具执行、MCP 或
+[交付与 UI](developers/copilot/advanced/deliveries-and-ui.md) 定义，不改变 Thread/Turn、工具执行、MCP 或
 历史所有权。
 
 当前实现仍用“响应中存在 Tool call”推断助手文本为 `commentary`。Chat

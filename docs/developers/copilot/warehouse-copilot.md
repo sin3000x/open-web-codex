@@ -18,7 +18,7 @@ tools/warehouse-network-maps/      # 地图卡片创建与修订
 copilots/warehouse-network-single-agent/  # 一个 Root 独立完成
 ```
 
-仓网不再有多 Agent 包（见 [ADR-026](../../adr/026-single-agent-warehouse-copilot-and-business-question-tools.md)）。
+仓网只维护单 Agent 包。
 想看带 child Role 的包结构，可以读业务中性的 `copilots/meeting-action-review/`。
 
 ## 1. 先检查共享 Tool，再看 Copilot
@@ -202,3 +202,53 @@ Platform 不会从最终文字、Tool 显示名或普通 Resource 猜测交付�
 - [ ] 报告和地图 producer 有精确 delivery 声明；
 - [ ] 包的 `check` 通过；
 - [ ] 12h → Balikpapan → 90% 三轮都有真实结构化结果和地图。
+
+## 维护 Planner 与 Maps 时的约束
+
+仓网由一个 Root 处理。语义判断和追问交给模型，输入校验、复用、矩阵、计算和交付由 Tool 执行。
+拆分角色的单元测试使用自带样例包，不依赖仓网产品包。
+
+### 准备数据
+
+1. `inspect_workspace_sources` 只检查原始来源的精确单元（文件、工作表或数组），拒绝 prepared
+   路径。workspace_source_profile.v3 对完整记录流式统计类型、空值、去重数、数值范围和
+   有界代表值，跟踪超过 256 个值时标明非精确。role_assessments 只辅助映射。
+   业务查询使用 query_prepared_network_input。国家可显式指定或取唯一行政区目录的
+   country_code，冲突或缺失时追问。行政区目录不充当规划角色。
+2. `prepare_network_input` 在读取前后核对选中来源、映射及行政区内容。只有选中数据的
+   歧义、单位或冲突需要追问。needs_input 不写文件，source_changed 最多重新检查一次。
+   ready 时原子新建 prepared_network_input.v2，保留来源单元、映射、原始及行政区摘要、
+   国家、角色、计数、质量问题和 selected_source_identity。数据或地理补全发生变化时
+   重新生成完整文件，不覆盖上传源。准备、导航请求、计算证据与交付分别置于
+   outputs/warehouse-network/ 下的 prepared、requests、calculations、deliverables。
+3. `resolve_prepared_network_input` 只读检查显式候选路径和 required_roles，未选来源变化
+   不影响复用。按国家与所需角色的规范化记录分组。等价时优先角色最多、其次路径最小，
+   返回 equivalent_count。不同组返回 prepared_selection_required，无新鲜输入返回
+   prepared_unavailable。已明确指定的 ready 快照可独立读取，复用和地理准备另验来源新鲜度。
+
+### 分析与证据
+
+| 对外分析 Tool | 计算范围 |
+|---|---|
+| evaluate_baseline | 现有仓 |
+| evaluate_scenario | 现有仓和指定新增候选。增减按 ID 或唯一精确名称，拒绝歧义与模糊匹配 |
+| find_sites_for_service_target | 全部仓，求满足目标的最少新增仓 |
+
+- 未指定 prepared 路径时按问题角色解析唯一可复用输入，报告实际路径。缺路线或报价且
+  用户未选口径时一次汇总 needs_input，由 Root 用原生 request_user_input 询问。
+  选择后调用同一分析 Tool。禁止自动准备、猜口径或发布残缺的 ready 结果。
+- 路线、导航、成本矩阵保存规范化 warehouse_ids。全部候选统一归为 all_warehouses。
+  同一次比较的基线与方案共用相同范围的路线和成本，基线仅评估现有仓。复用 pair 须匹配
+  prepared identity、方法、参数、仓集合和精确端点事实。Haversine 只补缺失线路，保留已给事实。
+  报价均值、指定成本或补充报价须有用户依据。脚本仅在授权后聚合同一输入，逐字段核验证据。
+- minimum_feasible 在一个预算内最多两阶段，先最小化新增数，再固定数量最小化成本。
+  未证明最优标记 feasible_only，报告数量与证明状态。exact 只做固定仓数优化。
+  network_plan_comparison.v2 要求同一输入身份与有效分配。报告区分单一基线与真实对比。
+  矩阵、导入、求解与比较均在 Planner 内部完成，模型只接收业务结果与交付所需引用。
+- 真实导航由 create_navigation_matrix_request 生成精确缺失线路和预估计费量，经原生费用确认
+  后由 map_utils.execute_navigation_matrix 分批执行。分析 Tool 内部导入时校验身份、端点、
+  范围和 Provider 来源。不可达、Provider 错误分别返回，不得伪作零距离或偷偷改用估算。
+- Planner 根据真实分配和时限生成 attained、missed、unassigned 与 GeoJSON。
+  create_network_map_card 用精确 data_ref 装配图层，Maps 不重算时效。行政区先经
+  publish_workspace_geojson(require_polygon=true) 校验。用户明确要求特殊样式才用底层卡片工具。
+  地图服务不可用时，仍允许与其无关的分析。

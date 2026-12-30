@@ -48,7 +48,7 @@ publish_network_planning_report
 
 检查成功时，包含来源画像、检查身份、相对路径和警告的完整 JSON 上限为 64 KiB。超限时返回 `selection_required`，提示缩小来源范围。仓网单 Agent 使用 Codex 的 `tool_output_token_limit = 16384`，为内联结果和 Runtime 封装留出空间。
 
-Data Tool 先以 `workspace_source_profile.v3` inline `source_profile`、exact source units 与覆盖全部记录的有界字段统计（不返回原始行）、`inspection_identity` 和 `inspected_relative_paths` 返回有界检查结果，再重新检查完整文件并以 create-new 语义写入用户可见的 `outputs/warehouse-network/prepared/` Workspace JSON；Data/Network Agent 只交接精确相对路径、内容身份、roles/role_counts 和有界 warnings。检查只接受原始来源；已准备输入由 `resolve_prepared_network_input` 按本次所需 roles 的规范化记录比较复用：记录相同即 `prepared_ready` 直接交接，记录不同才 `prepared_selection_required` 请求一次选择，没有 fresh 文件返回 `prepared_unavailable` 后再检查原始来源；`source_changed` 最多重检一次。Data 不注册 Resource template，也不要求读取 source profile Resource。导航请求只写入 `outputs/warehouse-network/requests/`，单 Agent 经 Skill 授权的有界全量统计脚本与结果只写入 `outputs/warehouse-network/calculations/`，最终地图/报告文件只写入 `outputs/warehouse-network/deliverables/`，所有输入源保持原位。路线、成本、方案与比较等 Network 计算结果写入 Resource Store，并都绑定同一输入身份。Agent 不传原始文件、整张矩阵或完整工具结果。缺失数据、矩阵不完整、求解器不可用和超时都是显式状态；不会自动加载 Mock、填零或切换旧实现。
+Data Tool 先以 `workspace_source_profile.v3` inline `source_profile`、exact source units 与覆盖全部记录的有界字段统计（不返回原始行）、`inspection_identity` 和 `inspected_relative_paths` 返回有界检查结果，再重新检查完整文件并以 create-new 语义写入用户可见的 `outputs/warehouse-network/prepared/` Workspace JSON；单 Agent 使用精确相对路径、内容身份、roles/role_counts 和有界 warnings。检查只接受原始来源；已准备输入由 `resolve_prepared_network_input` 按本次所需 roles 的规范化记录比较复用：记录相同即 `prepared_ready` 直接交接，记录不同才 `prepared_selection_required` 请求一次选择，没有 fresh 文件返回 `prepared_unavailable` 后再检查原始来源；`source_changed` 最多重检一次。Data 不注册 Resource template，也不要求读取 source profile Resource。导航请求只写入 `outputs/warehouse-network/requests/`，单 Agent 经 Skill 授权的有界全量统计脚本与结果只写入 `outputs/warehouse-network/calculations/`，最终地图/报告文件只写入 `outputs/warehouse-network/deliverables/`，所有输入源保持原位。路线、成本、方案与比较等 Network 计算结果写入 Resource Store，并都绑定同一输入身份。Agent 不传原始文件、整张矩阵或完整工具结果。缺失数据、矩阵不完整、求解器不可用和超时都是显式状态；不会自动加载 Mock、填零或切换旧实现。
 
 `query_prepared_network_input` 是 Data 的只读事实查询入口：对一个准备好的输入中某个数据集
 （warehouses、demand_cities、current_assignments、route_quotes、provided_route_facts）的全部记录做
@@ -97,15 +97,10 @@ Skill 自动使用，不创建 Workspace 文件。最终 map 文件与 Markdown 
 一个指向该 Workspace 文件的安全相对链接。对话只概括关键结论并展示链接，不重复插入整份简报；完整对应明细不重复塞进简报；需要 Excel 时必须使用真实
 表格导出 Tool，当前没有该 Tool 就显式报告能力缺口，不能用 JSON 或改扩展名冒充 Excel。
 
-## 6.0 能力包
+## Copilot
 
-| Package | 责任 |
-| --- | --- |
-| `enterprise-data-agent@6.0.0` | 来源发现、字段映射、行政区解析、坐标和边界校验、按需标准化 |
-| `enterprise-network-planning-agent@6.0.0` | 需求定义、路线/成本口径、覆盖、成本、场景、选址和地图/报告 |
-| `enterprise-supervisor-copilot@6.0.0` | 动态协调 Data 和 Network，不写死国家、阶段数量或调用顺序 |
-
-Supervisor 不绑定 Visualization Agent。child 只把 typed `needs_input` 交给 Root；只有 Root 调用 Runtime 官方 `request_user_input`，平台把该请求投影到 Run 输入队列。普通 Assistant 文字不能代替输入卡片。
+[仓网单 Agent](../../docs/developers/copilot/warehouse-copilot.md) 使用共享的 Planner 与 Maps。
+由 Root 汇总 typed needs_input 并调用原生 request_user_input。普通回复不能代替输入卡片。
 
 ## 印尼教程 Fixture
 
