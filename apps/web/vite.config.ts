@@ -61,6 +61,7 @@ export default defineConfig({
     host: process.env.OPEN_WEB_CODEX_FRONTEND_HOST ?? "127.0.0.1",
     port: Number(process.env.OPEN_WEB_CODEX_FRONTEND_PORT ?? 1420),
     strictPort: true,
+    allowedHosts: true,
     proxy: {
       "/api": {
         target: process.env.OPEN_WEB_CODEX_DEV_SERVER ?? "http://127.0.0.1:4800",

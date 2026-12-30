@@ -133,6 +133,7 @@ Secret Manager 注入 `OPEN_WEB_CODEX_MASTER_KEY`。
 前端需要热更新时，先保持 4800 Server 运行，再从 `apps/web` 执行
 `npm run dev`。Vite 默认监听 `http://127.0.0.1:1420`，只作为可丢弃的开发工具，
 并将 API 与 WebSocket 代理到 4800；它不属于平台服务生命周期。
+为支持内部演示，Vite 接受任意 Host 请求头。仅在可信网络中使用。
 
 含密码的数据库 URL 推荐放在仅当前用户可读的文件中：
 
